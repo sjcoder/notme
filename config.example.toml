@@ -12,6 +12,7 @@ client = { file = "~/.config/notme/google-client.json" }
 address = "alex@example.com"
 profile = "Alex Example, also called Al. Reads English only."
 protect = ["friend@example.com", "@family.example"]
+# old_codes_days = 7                    # archive login codes once they are this old
 # query = "in:inbox"                    # which mail to look at, in Gmail search syntax
 
 # score = min(highest `any`, lowest `all`, 1 - highest `unless`)

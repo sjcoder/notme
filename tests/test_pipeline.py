@@ -2,6 +2,7 @@
 
 import base64
 import json
+import time
 from dataclasses import replace
 
 import httpx
@@ -305,3 +306,15 @@ def test_rule_with_only_senders(world):
     assert (verdicts["ad"].outcome, verdicts["ad"].label) == ("act", "notme/ads")
     assert verdicts["other"].outcome == "keep"
     assert pipeline.decide((ads,), "m", {}).outcome == "keep"
+
+
+def test_old_login_codes_are_archived_without_jev(world):
+    world.google.add("old", "login@example.net", "Your login code is 123456")
+    world.google.add("new", "login@example.net", "Your login code is 654321")
+    world.google.mail["new"]["internalDate"] = str(int(time.time() * 1000))
+    world.google.add("friend", "friend@example.org", "Your login code is 111111")
+    _, verdicts = world.scan(replace(BOX, old_codes_days=7))
+    outcomes = {k: v.outcome for k, v in verdicts.items()}
+    assert outcomes == {"old": "act", "new": "protected", "friend": "protected"}
+    assert world.scan()[1]["old"].outcome == "protected"
+    assert world.typesafe.asked == []

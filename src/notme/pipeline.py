@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from collections import Counter
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -53,8 +54,6 @@ def protection(
     mailbox: Mailbox, msg: Message, sent_threads: set[str], written_to: set[str]
 ) -> Verdict | None:
     """Why this message must be left alone, decided without any outside service."""
-    if msg.has_code:
-        return Verdict(msg.id, "protected", "login or security code")
     if "STARRED" in msg.labels:
         return Verdict(msg.id, "protected", "starred")
     if msg.thread_id in sent_threads:
@@ -68,10 +67,19 @@ def protection(
         why = "sent from your own address"
     elif msg.from_addr in written_to:
         why = "you have written to this sender"
+    elif msg.has_code:
+        # Never shown to the classifier, but an expired code is no use to anybody.
+        age_days = (time.time() * 1000 - msg.date_ms) / 86_400_000
+        if not mailbox.old_codes_days or age_days < mailbox.old_codes_days:
+            return Verdict(msg.id, "protected", "login or security code")
+        why = "expired login code"
+        return Verdict(msg.id, "act", why, "old-codes", "archive", "notme/old-codes", 1.0)
     else:
         return None
     if msg.verified:
         return Verdict(msg.id, "protected", why)
+    if msg.has_code:
+        return Verdict(msg.id, "protected", "login or security code")
     # Possibly forged, possibly a real friend with a badly set up domain: a person decides.
     return Verdict(msg.id, "review", f"{why}, but the sender could not be verified")
 

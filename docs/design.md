@@ -28,6 +28,8 @@
 - A known address counts only if the message passes DMARC or aligned DKIM, because the From
   header can be forged. If it fails, the message goes to review and is never acted on.
 - Login is read-only until `--allow-changes`, so a dry run cannot change mail even with a bug.
+- Login codes are never sent to the classifier. `old_codes_days` archives them once they have
+  long expired, unless they come from somebody the owner knows.
 - Mail that also went to somebody the owner knows is protected. A `direct_only` question is not
   enough to act on unless the message was sent straight to the owner, because greeting another
   person is normal in a group conversation.

@@ -178,6 +178,7 @@ class Mailbox:
     protect: frozenset[str]
     rules: tuple[Rule, ...]
     query: str = "in:inbox"
+    old_codes_days: int = 0  # archive login codes this old; 0 keeps them all
 
     def protects(self, address: str) -> bool:
         return _listed(address, self.protect)
@@ -272,8 +273,17 @@ def _rule(raw: Any, where: str) -> Rule:
 
 
 def _mailbox(raw: Any) -> Mailbox:
-    raw = _check_keys(raw, {"address", "profile", "protect", "query", "rule"}, "mailbox")
+    raw = _check_keys(
+        raw, {"address", "profile", "protect", "query", "rule", "old_codes_days"}, "mailbox"
+    )
     address = _text(raw, "address", "mailbox").lower()
+    old_codes_days = raw.get("old_codes_days", 0)
+    if (
+        isinstance(old_codes_days, bool)
+        or not isinstance(old_codes_days, int)
+        or old_codes_days < 0
+    ):
+        raise NotmeError(f"{address}: old_codes_days must be a whole number of days")
     rules = tuple(_rule(rule, f"{address} rule") for rule in raw.get("rule", []))
     if not rules:
         raise NotmeError(f"{address} has no rules")
@@ -285,6 +295,7 @@ def _mailbox(raw: Any) -> Mailbox:
         protect=_addresses(raw, "protect", address),
         rules=rules,
         query=_text(raw, "query", address, "in:inbox"),
+        old_codes_days=old_codes_days,
     )
 
 
