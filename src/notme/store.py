@@ -22,6 +22,8 @@ CREATE TABLE IF NOT EXISTS answer (
   PRIMARY KEY (mailbox, message_id, fingerprint));
 CREATE TABLE IF NOT EXISTS written_to (
   mailbox TEXT, address TEXT, PRIMARY KEY (mailbox, address));
+CREATE TABLE IF NOT EXISTS sent_read (
+  mailbox TEXT, id TEXT, PRIMARY KEY (mailbox, id));
 CREATE TABLE IF NOT EXISTS correction (
   mailbox TEXT, message_id TEXT, mine INTEGER NOT NULL, PRIMARY KEY (mailbox, message_id));
 CREATE TABLE IF NOT EXISTS unsubscribed (
@@ -95,8 +97,17 @@ class Store:
         rows = self.db.execute("SELECT address FROM written_to WHERE mailbox = ?", (mailbox,))
         return {row["address"] for row in rows}
 
-    def save_written_to(self, mailbox: str, address: str) -> None:
-        self._write("INSERT OR IGNORE INTO written_to VALUES (?, ?)", mailbox, address)
+    def sent_read(self, mailbox: str) -> set[str]:
+        rows = self.db.execute("SELECT id FROM sent_read WHERE mailbox = ?", (mailbox,))
+        return {row["id"] for row in rows}
+
+    def save_sent(self, mailbox: str, message_id: str, recipients: set[str]) -> None:
+        with self.db:
+            self.db.executemany(
+                "INSERT OR IGNORE INTO written_to VALUES (?, ?)",
+                [(mailbox, address) for address in recipients],
+            )
+            self.db.execute("INSERT OR IGNORE INTO sent_read VALUES (?, ?)", (mailbox, message_id))
 
     def corrections(self, mailbox: str) -> dict[str, bool]:
         rows = self.db.execute("SELECT * FROM correction WHERE mailbox = ?", (mailbox,))

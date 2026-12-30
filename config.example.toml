@@ -30,6 +30,7 @@ language = "Is `email` written mainly in a language that `owner` does not read?"
 ask = "Does `email` address its recipient by a personal name that is not one of the names of `owner`?"
 yes = "It greets or names its recipient as somebody else, such as 'Dear Pat' or 'To: Pat Smith'."
 no = "It uses one of the owner's names, or a username, or no recipient name at all."
+direct_only = true                      # when you were only copied in, ask me instead of acting
 
 # A rule can also be a single question. "report" tries it out without touching any mail.
 [[mailbox.rule]]

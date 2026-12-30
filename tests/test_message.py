@@ -103,3 +103,8 @@ def test_excerpt_is_bounded():
 def test_plain_text_padding_does_not_use_up_the_excerpt():
     text = "Hi " + "&zwnj; &#8202; " * 500 + "https://a.test/1 <https://a.test/2> Pat"
     assert message.parse(raw([("From", "a@example.com")], text))[1] == "Hi [link]> Pat"
+
+
+def test_same_mailbox_ignores_gmail_dots_and_tags():
+    assert message.same_mailbox("A.Lex+shop@gmail.com", "alex@googlemail.com")
+    assert not message.same_mailbox("a.lex@example.com", "alex@example.com")

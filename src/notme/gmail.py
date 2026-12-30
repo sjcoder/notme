@@ -11,6 +11,7 @@ import time
 import urllib.parse
 import webbrowser
 from collections.abc import Callable
+from email.utils import getaddresses
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any
@@ -19,6 +20,7 @@ import httpx
 
 from . import NotmeError, config
 from .http import ApiError, send
+from .message import same_mailbox
 
 API = "https://gmail.googleapis.com/gmail/v1/users/me/"
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -38,14 +40,6 @@ def parse_client(text: str) -> tuple[str, str]:
         return client["client_id"], client["client_secret"]
     except (ValueError, KeyError, TypeError) as exc:
         raise NotmeError("google.client is not a desktop-app OAuth client JSON") from exc
-
-
-def _same_mailbox(one: str, other: str) -> bool:
-    def canonical(address: str) -> str:
-        local, _, domain = address.lower().partition("@")
-        return f"{local.replace('.', '') if domain == 'gmail.com' else local}@{domain}"
-
-    return canonical(one) == canonical(other)
 
 
 def _is_rate_limit(response: httpx.Response) -> bool:
@@ -135,6 +129,13 @@ class Gmail:
     def get(self, message_id: str) -> dict[str, Any]:
         return self._call("GET", f"messages/{message_id}", params={"format": "full"})
 
+    def recipients_of(self, message_id: str) -> set[str]:
+        """Everybody a sent message went to."""
+        params = {"format": "metadata", "metadataHeaders": ["To", "Cc", "Bcc"]}
+        raw = self._call("GET", f"messages/{message_id}", params=params)
+        values = [h["value"] for h in raw.get("payload", {}).get("headers", [])]
+        return {address.lower() for _, address in getaddresses(values) if "@" in address}
+
     def labels_of(self, message_id: str) -> set[str]:
         answer = self._call("GET", f"messages/{message_id}", params={"format": "minimal"})
         return set(answer.get("labelIds", []))
@@ -214,6 +215,6 @@ def login(cfg: config.Config, address: str, *, allow_changes: bool, port: int = 
         raise NotmeError("Gmail access was not granted; tick its box on the consent page")
     saved = {"refresh_token": token["refresh_token"], "scope": token["scope"]}
     actual = Gmail(client, saved).address()
-    if not _same_mailbox(actual, address):
+    if not same_mailbox(actual, address):
         raise NotmeError(f"that login was for {actual}, not {address}; nothing was saved")
     config.write_private(token_path(address), json.dumps(saved))

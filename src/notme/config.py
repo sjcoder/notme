@@ -106,17 +106,24 @@ class Question:
     ask: str
     yes: str = ""
     no: str = ""
+    # Only enough to act on when the message was sent straight to the owner. In a group
+    # conversation, for example, greeting somebody else is normal.
+    direct_only: bool = False
 
     @classmethod
     def parse(cls, raw: Any, where: str) -> Question:
         if isinstance(raw, str):
             raw = {"ask": raw}
-        raw = _check_keys(raw, {"ask", "yes", "no"}, where)
+        raw = _check_keys(raw, {"ask", "yes", "no", "direct_only"}, where)
         if ("yes" in raw) != ("no" in raw):
             raise NotmeError(f"{where} needs both yes and no, or neither")
         if "ask" not in raw:
             raise NotmeError(f"{where} needs an ask")
-        return cls(**{key: _text(raw, key, where) for key in raw})
+        direct_only = raw.get("direct_only", False)
+        if not isinstance(direct_only, bool):
+            raise NotmeError(f"{where}: direct_only must be true or false")
+        texts = {key: _text(raw, key, where) for key in raw if key != "direct_only"}
+        return cls(**texts, direct_only=direct_only)
 
 
 @dataclass(frozen=True)
@@ -141,6 +148,12 @@ class Rule:
 
     def questions(self) -> dict[str, Question]:
         return {**self.any, **self.all, **self.unless}
+
+    def score_for_acting(self, answers: Mapping[str, float], direct: bool) -> float:
+        questions = self.questions()
+        return self.score(
+            {k: 0.0 if questions[k].direct_only and not direct else v for k, v in answers.items()}
+        )
 
     def score(self, answers: Mapping[str, float]) -> float:
         parts = []

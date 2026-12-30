@@ -32,6 +32,22 @@ class Message:
     labels: tuple[str, ...]
 
 
+def same_mailbox(one: str, other: str) -> bool:
+    """Gmail ignores dots and anything after a plus sign in the local part."""
+
+    def canonical(address: str) -> str:
+        local, _, domain = address.strip().lower().partition("@")
+        if domain in ("gmail.com", "googlemail.com"):
+            return local.partition("+")[0].replace(".", "") + "@gmail.com"
+        return f"{local}@{domain}"
+
+    return canonical(one) == canonical(other)
+
+
+def recipients(message: Message) -> list[str]:
+    return [address.lower() for _, address in getaddresses([message.to]) if "@" in address]
+
+
 def clean(text: str) -> str:
     """One line, with no control, bidi or zero-width characters that could fool a terminal."""
     kept = (" " if c.isspace() else c for c in text)

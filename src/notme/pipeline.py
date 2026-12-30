@@ -59,6 +59,9 @@ def protection(
         return Verdict(msg.id, "protected", "starred")
     if msg.thread_id in sent_threads:
         return Verdict(msg.id, "protected", "you wrote in this conversation")
+    others = [a for a in message.recipients(msg) if not message.same_mailbox(a, mailbox.address)]
+    if any(a in written_to or mailbox.protects(a) for a in others):
+        return Verdict(msg.id, "protected", "also sent to someone you know")
     if mailbox.protects(msg.from_addr):
         why = "on your protect list"
     elif msg.from_addr == mailbox.address:
@@ -82,7 +85,9 @@ def listed(mailbox: Mailbox, msg: Message) -> Verdict | None:
     return None
 
 
-def decide(rules: Iterable[Rule], message_id: str, answers: dict[str, float]) -> Verdict:
+def decide(
+    rules: Iterable[Rule], message_id: str, answers: dict[str, float], direct: bool = True
+) -> Verdict:
     """The first rule sure enough to act wins, then a review, then a trial rule's note."""
     scored = []
     for rule in rules:
@@ -91,8 +96,9 @@ def decide(rules: Iterable[Rule], message_id: str, answers: dict[str, float]) ->
     for outcome in ("act", "review", "noted"):
         for rule, score, own in scored:
             trial = rule.action == "report"
-            needed = rule.review_above if outcome == "review" else rule.act_above
-            if trial == (outcome == "noted") and score >= needed:
+            sure = rule.score_for_acting(own, direct) >= rule.act_above
+            fits = score >= rule.review_above if outcome == "review" else sure
+            if trial == (outcome == "noted") and fits:
                 return Verdict(
                     message_id, outcome, _explain(own), rule.name, rule.action, rule.label,
                     score, answers,
@@ -122,11 +128,8 @@ def scan(
     address = mailbox.address
     wanted = [i for i, _ in gmail.list(f"({mailbox.query}) -in:sent -in:drafts", limit)]
     progress(f"{len(wanted)} messages; checking who you have written to")
-    sent_threads = {thread for _, thread in gmail.list("in:sent")}
-
+    sent_threads, written_to = _correspondents(gmail, store, address)
     known = store.messages(address)
-    written_to = store.written_to(address)
-    strangers: set[str] = set()
     corrections, undone = store.corrections(address), store.undone(address)
     questions = all_questions(mailbox.rules)
     mark = fingerprint(jev.model, mailbox.profile, questions)
@@ -138,9 +141,6 @@ def scan(
             return Verdict(msg.id, "protected", "you said this is yours")
         if msg.id in undone and msg.id not in corrections:
             return Verdict(msg.id, "protected", "you undid a change to this before")
-        sender = msg.from_addr
-        if sender not in written_to and sender not in strangers and sender != address:
-            (written_to if _wrote_to(gmail, sender) else strangers).add(sender)
         return protection(mailbox, msg, sent_threads, written_to) or listed(mailbox, msg)
 
     def process(message_id: str) -> _Outcome:
@@ -161,7 +161,6 @@ def scan(
 
     verdicts: list[Verdict] = []
     total = 0
-    saved_written_to = set(written_to)
     for done, (message_id, result) in enumerate(parallel(process, wanted), 1):
         if done % 1000 == 0:
             progress(f"{done} of {len(wanted)} done")
@@ -171,15 +170,14 @@ def scan(
         if message_id not in known:
             known[message_id] = result.msg
             store.save_message(address, result.msg)
-        sender = result.msg.from_addr
-        if sender in written_to and sender not in saved_written_to:
-            saved_written_to.add(sender)
-            store.save_written_to(address, sender)
         if result.answers is not None:
             total += result.tokens
             answers[message_id] = result.answers
             store.save_answers(address, message_id, mark, result.answers)
-        verdicts.append(result.verdict or decide(mailbox.rules, message_id, answers[message_id]))
+        direct = any(message.same_mailbox(a, address) for a in message.recipients(result.msg))
+        verdicts.append(
+            result.verdict or decide(mailbox.rules, message_id, answers[message_id], direct)
+        )
 
     ranked = sorted(
         verdicts,
@@ -192,10 +190,20 @@ def scan(
     return store.save_run(address, ranked), total
 
 
-def _wrote_to(gmail: Gmail, sender: str) -> bool:
-    if "@" not in sender or not all(c.isalnum() or c in "@.+-_=" for c in sender):
-        return False  # not a plain address, so it cannot be put in a search safely
-    return bool(gmail.list(f"in:sent {{to:{sender} cc:{sender} bcc:{sender}}}", 1))
+def _correspondents(gmail: Gmail, store: Store, address: str) -> tuple[set[str], set[str]]:
+    """The conversations the owner wrote in, and everybody they have written to.
+
+    Fails rather than carrying on with gaps, because this is what protects real people.
+    """
+    sent = gmail.list("in:sent")
+    already = store.sent_read(address)
+    unread = [message_id for message_id, _ in sent if message_id not in already]
+    for message_id, result in parallel(gmail.recipients_of, unread):
+        if isinstance(result, ApiError):
+            raise result
+        others = {a for a in result if not message.same_mailbox(a, address)}
+        store.save_sent(address, message_id, others)
+    return {thread for _, thread in sent}, store.written_to(address)
 
 
 def apply(mailbox: Mailbox, gmail: Gmail, store: Store, run_id: int) -> Counter[str]:

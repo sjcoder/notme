@@ -2,7 +2,6 @@
 
 import base64
 import json
-import re
 from dataclasses import replace
 
 import httpx
@@ -26,11 +25,21 @@ BOX = config.Mailbox(ME, "Alex Example", frozenset({"friend@example.org"}), (RUL
 class FakeGmail:
     def __init__(self):
         self.mail, self.sent_to, self.sent_threads, self.writes = {}, set(), [], []
+        self.sent_status = 200
 
-    def add(self, id, sender, subject="Hi", verified=True, labels=("INBOX", "UNREAD"), thread=None):
+    def add(
+        self,
+        id,
+        sender,
+        subject="Hi",
+        verified=True,
+        labels=("INBOX", "UNREAD"),
+        thread=None,
+        to=ME,
+    ):
         domain = sender.rpartition("@")[2]
         result = f"mx.google.com; dmarc={'pass' if verified else 'fail'} header.from={domain}"
-        headers = {"From": sender, "To": ME, "Subject": subject, "Authentication-Results": result}
+        headers = {"From": sender, "To": to, "Subject": subject, "Authentication-Results": result}
         self.mail[id] = {
             "id": id,
             "threadId": thread or "t-" + id,
@@ -55,9 +64,8 @@ class FakeGmail:
         if path == "messages":
             query = request.url.params["q"]
             if query == "in:sent":
-                found = [{"id": "s", "threadId": t} for t in self.sent_threads]
-            elif to := re.match(r"in:sent \{to:(\S+)", query):
-                found = [{"id": "s", "threadId": "x"}] if to[1] in self.sent_to else []
+                found = [{"id": "sent-" + t, "threadId": t} for t in self.sent_threads]
+                found += [{"id": "sent-" + a, "threadId": a} for a in self.sent_to]
             else:
                 found = [
                     {"id": m["id"], "threadId": m["threadId"]}
@@ -66,6 +74,11 @@ class FakeGmail:
                 ]
             return httpx.Response(200, json={"messages": found})
         id, _, action = path.removeprefix("messages/").partition("/")
+        if id.startswith("sent-"):
+            if self.sent_status != 200:
+                return httpx.Response(self.sent_status)
+            header = {"name": "To", "value": f"Somebody <{id.removeprefix('sent-').upper()}>"}
+            return httpx.Response(200, json={"payload": {"headers": [header]}})
         if action == "modify":
             body = json.loads(request.content)
             self.writes.append((id, body))
@@ -246,4 +259,24 @@ def test_listed_sender_matches_without_jev_but_protection_still_wins(world):
     rule = replace(RULE, senders=frozenset({"shop@example.net"}))
     _, verdicts = world.scan(replace(BOX, rules=(rule,)))
     assert {k: v.outcome for k, v in verdicts.items()} == {"ad": "act", "code": "protected"}
+    assert world.typesafe.asked == []
+
+
+def test_group_mail_is_not_judged_by_who_it_greets(world):
+    group = "Pat <pat@example.net>"
+    world.google.add("copied", "boss@example.net", "copied", to=group)
+    world.google.add("direct", "boss@example.net", "direct", to=f"{group}, Al <{ME}>")
+    world.google.add("known", "boss@example.net", "known", to=f"friend@example.org, {ME}")
+    world.typesafe.person = dict.fromkeys(world.google.mail, 0.99)
+    questions = {**RULE.any, "person": Question("Someone else?", direct_only=True)}
+    _, verdicts = world.scan(replace(BOX, rules=(replace(RULE, any=questions),)))
+    outcomes = {k: v.outcome for k, v in verdicts.items()}
+    assert outcomes == {"copied": "review", "direct": "act", "known": "protected"}
+
+
+def test_scan_stops_if_it_cannot_tell_who_the_owner_knows(world):
+    world.google.add("m", "pal@example.net")
+    world.google.sent_to, world.google.sent_status = {"pal@example.net"}, 500
+    with pytest.raises(NotmeError):
+        world.scan()
     assert world.typesafe.asked == []
