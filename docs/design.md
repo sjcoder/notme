@@ -10,11 +10,11 @@
 ## Pipeline
 
 1. **Fetch** messages not yet judged.
-2. **Protect, locally.** Skip people the owner has written to, contacts, allowlisted
-   addresses, and login or security codes. Protected mail is never sent to the classifier
+2. **Protect, locally.** Skip people the owner has written to, conversations they took part in,
+   starred mail, allowlisted addresses, and login or security codes. Protected mail is never sent to the classifier
    and always beats a rule.
-3. **Judge** the rest with Jev: sender, recipient headers, subject, the first ~1,500
-   characters of text, and the owner profile.
+3. **Judge** the rest with Jev: sender, recipient headers, subject, the first 1,500
+   characters of text with links removed, and the owner profile.
 4. **Act** by confidence. Above the threshold, label and archive. In the uncertain middle,
    leave in the inbox and add to a review queue. Below it, do nothing.
 5. **Record** every verdict and action so a run can be explained and undone.
@@ -25,8 +25,10 @@
 - Never delete permanently. The first version only labels and archives.
 - Moving old, already-labelled mail to Trash after N days comes later, off by default.
 - `undo` restores exactly the labels a run changed.
-- An allowlisted address counts only if the message passes DMARC or aligned DKIM, because
-  the From header can be forged.
+- A known address counts only if the message passes DMARC or aligned DKIM, because the From
+  header can be forged. If it fails, the message goes to review and is never acted on.
+- Login is read-only until `--allow-changes`, so a dry run cannot change mail even with a bug.
+- A message whose change was undone is protected from later runs.
 - Any classifier error or invalid answer means "leave it alone".
 - Never unsubscribe, click links, load remote images or reply.
 - Email is untrusted input. Agent-facing output never includes bodies, and marks sender and
@@ -34,19 +36,10 @@
 
 ## Configuration
 
-```toml
-[[mailbox]]
-address = "alex@example.com"
-profile = "Alex Example, in Ohio. Reads English only."
-protect = ["friend@example.com"]
-
-[[mailbox.rule]]
-name = "not-me"
-ask = "Is this message meant for a different person than the owner?"
-act_above = 0.90
-review_above = 0.60
-action = "archive"
-```
+See [config.example.toml](../config.example.toml). A rule groups questions under `any`, `all`
+and `unless`, and its score is `min(highest any, lowest all, 1 - highest unless)`. The first rule
+sure enough to act wins. A rule with `action = "report"` only takes notes, which is how to try a
+new idea on real mail.
 
 Real config, tokens and history live under the XDG config and state directories with
 owner-only permissions. Secrets can come from an environment variable, a file, or a command
@@ -62,6 +55,9 @@ Checked against the vendor docs on 2026-12-30.
 - Jev reads questions literally. Prefer several narrow questions combined in code, such as
   "is it written mainly in a language the owner doesn't read?" and "does it address someone
   by a different name?", over one broad question.
+- Explicit yes and no criteria are the fix for a question it reads too literally.
+- `jev-latest` pointed to 1.14.0 and `jev-preview` to 1.16.0, so an alias is not a safe default.
+- Extra questions in one request add only their own few tokens, so trial rules are nearly free.
 - Dates and numbers are weak spots. Compare them in code.
 - $0.042 per million input tokens from 2027-01-01, output free. Around $0.60 per 10,000
   messages at 1,500 tokens each.
@@ -69,7 +65,7 @@ Checked against the vendor docs on 2026-12-30.
 
 ## Gmail notes
 
-- Scope `gmail.modify`: covers labels, archive and Trash, not permanent deletion.
+- Scope `gmail.readonly` for dry runs. `gmail.modify`: covers labels, archive and Trash, not permanent deletion.
 - An OAuth app left in "Testing" issues refresh tokens that expire after 7 days, so it must
   be published to production for unattended use.
 - Gmail ignores dots in the local part. The exact address in the `To` or `Delivered-To`

@@ -1,0 +1,38 @@
+# Copy to ~/.config/notme/config.toml and edit there. Never commit your real one.
+
+[jev]
+model = "jev-1.16.0"                    # an exact version, because thresholds depend on it
+key = { env = "TYPESAFE_API_KEY" }      # or { file = "..." } or { command = ["op", "read", "..."] }
+
+[google]
+# The desktop-app OAuth client JSON downloaded from Google Cloud.
+client = { file = "~/.config/notme/google-client.json" }
+
+[[mailbox]]
+address = "alex@example.com"
+profile = "Alex Example, also called Al. Reads English only."
+protect = ["friend@example.com", "@family.example"]
+# query = "in:inbox"                    # which mail to look at, in Gmail search syntax
+
+# score = min(highest `any`, lowest `all`, 1 - highest `unless`)
+[[mailbox.rule]]
+name = "not-me"
+act_above = 0.90
+review_above = 0.60
+# senders = ["news@example.net"]        # always match these, without asking Jev
+action = "archive"                      # or "label" (stays in the inbox) or "report" (just tell me)
+
+[mailbox.rule.any]
+language = "Is `email` written mainly in a language that `owner` does not read?"
+
+# Jev reads questions literally, so spell out the edge cases when one goes wrong.
+[mailbox.rule.any.other_person]
+ask = "Does `email` address its recipient by a personal name that is not one of the names of `owner`?"
+yes = "It greets or names its recipient as somebody else, such as 'Dear Pat' or 'To: Pat Smith'."
+no = "It uses one of the owner's names, or a username, or no recipient name at all."
+
+# A rule can also be a single question. "report" tries it out without touching any mail.
+[[mailbox.rule]]
+name = "scam"
+ask = "Is `email` a phishing attempt or a scam?"
+action = "report"

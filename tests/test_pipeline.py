@@ -1,0 +1,249 @@
+"""The whole pipeline against fake Gmail and Jev servers."""
+
+import base64
+import json
+import re
+from dataclasses import replace
+
+import httpx
+import pytest
+
+from notme import NotmeError, config, pipeline
+from notme.config import Question
+from notme.gmail import MODIFY, READ_ONLY, Gmail
+from notme.jev import Jev, JevAccountError
+from notme.store import Store
+
+ME = "alex@example.com"
+RULE = config.Rule(
+    "not-me",
+    any={"person": Question("Someone else?"), "language": Question("Foreign?")},
+    label="notme/not-me",
+)
+BOX = config.Mailbox(ME, "Alex Example", frozenset({"friend@example.org"}), (RULE,))
+
+
+class FakeGmail:
+    def __init__(self):
+        self.mail, self.sent_to, self.sent_threads, self.writes = {}, set(), [], []
+
+    def add(self, id, sender, subject="Hi", verified=True, labels=("INBOX", "UNREAD"), thread=None):
+        domain = sender.rpartition("@")[2]
+        result = f"mx.google.com; dmarc={'pass' if verified else 'fail'} header.from={domain}"
+        headers = {"From": sender, "To": ME, "Subject": subject, "Authentication-Results": result}
+        self.mail[id] = {
+            "id": id,
+            "threadId": thread or "t-" + id,
+            "internalDate": "1700000000000",
+            "labelIds": list(labels),
+            "payload": {
+                "mimeType": "text/plain",
+                "headers": [{"name": k, "value": v} for k, v in headers.items()],
+                "body": {"data": base64.urlsafe_b64encode(f"body of {id}".encode()).decode()},
+            },
+        }
+
+    def __call__(self, request):
+        path = request.url.path.removeprefix("/gmail/v1/users/me/")
+        if path == "/token":
+            return httpx.Response(200, json={"access_token": "a", "expires_in": 3600})
+        if path == "labels":
+            if request.method == "POST":
+                self.writes.append("label")
+                return httpx.Response(200, json={"id": "L1"})
+            return httpx.Response(200, json={"labels": []})
+        if path == "messages":
+            query = request.url.params["q"]
+            if query == "in:sent":
+                found = [{"id": "s", "threadId": t} for t in self.sent_threads]
+            elif to := re.match(r"in:sent \{to:(\S+)", query):
+                found = [{"id": "s", "threadId": "x"}] if to[1] in self.sent_to else []
+            else:
+                found = [
+                    {"id": m["id"], "threadId": m["threadId"]}
+                    for m in self.mail.values()
+                    if "INBOX" in m["labelIds"]
+                ]
+            return httpx.Response(200, json={"messages": found})
+        id, _, action = path.removeprefix("messages/").partition("/")
+        if action == "modify":
+            body = json.loads(request.content)
+            self.writes.append((id, body))
+            labels = set(self.mail[id]["labelIds"]) - set(body["removeLabelIds"])
+            self.mail[id]["labelIds"] = sorted(labels | set(body["addLabelIds"]))
+        return httpx.Response(200, json=self.mail[id])
+
+
+class FakeJev:
+    def __init__(self):
+        self.asked, self.person, self.response = [], {}, None
+
+    def __call__(self, request):
+        body = json.loads(request.content)
+        subject = body["state"]["email"]["subject"]
+        self.asked.append(subject)
+        if self.response:
+            return self.response
+        answers = {
+            "not-me.person": {"type": "noul", "noul": self.person.get(subject, 0.0)},
+            "not-me.language": {"type": "noul", "noul": 0.1},
+        }
+        return httpx.Response(
+            200, json={"model": body["model"], "answers": answers, "usage": {"input_tokens": 10}}
+        )
+
+
+class World:
+    def __init__(self):
+        self.google, self.typesafe, self.store = FakeGmail(), FakeJev(), Store(":memory:")
+
+    def gmail(self, scope=MODIFY):
+        transport = httpx.MockTransport(self.google)
+        token = {"refresh_token": "r", "scope": scope}
+        return Gmail(("id", "secret"), token, transport, sleep=lambda _: None)
+
+    def scan(self, box=BOX):
+        jev = Jev("k", "jev-1.16.0", httpx.MockTransport(self.typesafe), sleep=lambda _: None)
+        run_id, _ = pipeline.scan(box, self.gmail(READ_ONLY), jev, self.store, 100)
+        return run_id, {v.message_id: v for v in self.store.verdicts(run_id)}
+
+
+@pytest.fixture
+def world():
+    return World()
+
+
+def test_scan_sorts_mail_and_changes_nothing(world):
+    world.google.add("junk", "bank@example.net", "junk")
+    world.google.add("maybe", "shop@example.net", "maybe")
+    world.google.add("fine", "news@example.net", "fine")
+    world.typesafe.person = {"junk": 0.95, "maybe": 0.7}
+    _, verdicts = world.scan()
+    assert {k: v.outcome for k, v in verdicts.items()} == {
+        "junk": "act",
+        "maybe": "review",
+        "fine": "keep",
+    }
+    assert world.google.writes == []
+
+
+def test_protected_mail_never_reaches_jev(world):
+    google = world.google
+    google.add("listed", "friend@example.org")
+    google.add("forged", "friend@example.org", verified=False)
+    google.add("known", "pal@example.net")
+    google.add("thread", "other@example.net", thread="t9")
+    google.add("star", "third@example.net", labels=("INBOX", "STARRED"))
+    google.add("code", "login@example.net", "Your login code is 123456")
+    google.sent_to, google.sent_threads = {"pal@example.net"}, ["t9"]
+    _, verdicts = world.scan()
+    assert verdicts.pop("forged").outcome == "review"
+    assert {v.outcome for v in verdicts.values()} == {"protected"}
+    assert world.typesafe.asked == []
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        httpx.Response(200, json={"model": "jev-other", "answers": {}}),
+        httpx.Response(200, json={"model": "jev-1.16.0", "answers": {"not-me.person": {}}}),
+        httpx.Response(200, text="oops"),
+        httpx.Response(422, json={"detail": []}),
+        httpx.Response(529),
+    ],
+)
+def test_classifier_problems_leave_mail_alone(world, response):
+    world.google.add("m", "a@example.net")
+    world.typesafe.response = response
+    _, verdicts = world.scan()
+    assert verdicts["m"].outcome == "error"
+
+
+def test_account_problem_stops_the_run(world):
+    world.google.add("m", "a@example.net")
+    world.typesafe.response = httpx.Response(401)
+    with pytest.raises(JevAccountError):
+        world.scan()
+
+
+def test_second_scan_reuses_answers_until_a_question_changes(world):
+    world.google.add("m", "a@example.net")
+    world.scan()
+    world.scan()
+    assert len(world.typesafe.asked) == 1
+    rule = config.Rule(
+        "not-me", any={"person": Question("Reworded?"), "language": Question("Foreign?")}, label="x"
+    )
+    world.scan(config.Mailbox(ME, "Alex Example", frozenset(), (rule,)))
+    assert len(world.typesafe.asked) == 2
+
+
+def test_apply_then_undo_restores_the_exact_labels(world):
+    world.google.add("junk", "a@example.net", "junk")
+    world.google.add("fine", "b@example.net", "fine")
+    world.typesafe.person = {"junk": 0.99}
+    run_id, _ = world.scan()
+    assert pipeline.apply(BOX, world.gmail(), world.store, run_id) == {"changed": 1}
+    assert set(world.google.mail["junk"]["labelIds"]) == {"L1", "UNREAD"}
+    assert set(world.google.mail["fine"]["labelIds"]) == {"INBOX", "UNREAD"}
+    assert pipeline.undo(world.gmail(), world.store, run_id) == {"restored": 1}
+    assert set(world.google.mail["junk"]["labelIds"]) == {"INBOX", "UNREAD"}
+    # A later run must not repeat something the owner reversed.
+    assert world.scan()[1]["junk"].outcome == "protected"
+
+
+def test_undo_keeps_a_label_the_message_already_had(world):
+    world.google.add("junk", "a@example.net", "junk", labels=("INBOX", "L1"))
+    world.typesafe.person = {"junk": 0.99}
+    run_id, _ = world.scan()
+    pipeline.apply(BOX, world.gmail(), world.store, run_id)
+    pipeline.undo(world.gmail(), world.store, run_id)
+    assert set(world.google.mail["junk"]["labelIds"]) == {"INBOX", "L1"}
+
+
+def test_apply_respects_what_the_owner_did_since_the_scan(world):
+    for id in ("corrected", "starred", "archived", "replied"):
+        world.google.add(id, f"{id}@example.net", id)
+    world.typesafe.person = dict.fromkeys(world.google.mail, 0.99)
+    run_id, _ = world.scan()
+    world.store.correct(ME, "corrected", True)
+    world.google.mail["starred"]["labelIds"].append("STARRED")
+    world.google.mail["archived"]["labelIds"].remove("INBOX")
+    world.google.sent_threads = ["t-replied"]
+    assert pipeline.apply(BOX, world.gmail(), world.store, run_id) == {"skipped": 4}
+    assert world.google.writes == []
+
+
+def test_read_only_login_cannot_apply(world):
+    run_id, _ = world.scan()
+    with pytest.raises(NotmeError, match="read-only"):
+        pipeline.apply(BOX, world.gmail(READ_ONLY), world.store, run_id)
+
+
+def test_trial_rule_only_takes_notes():
+    trial = config.Rule("scam", any={"ask": Question("Scam?")}, action="report")
+    answers = {"not-me.person": 0.1, "not-me.language": 0.1, "scam.ask": 0.99}
+    assert pipeline.decide((RULE, trial), "m", answers).outcome == "noted"
+    answers["not-me.person"] = 0.95
+    assert pipeline.decide((trial, RULE), "m", answers).outcome == "act"
+
+
+def test_undo_outranks_an_earlier_not_mine_correction(world):
+    world.google.add("junk", "a@example.net", "junk")
+    world.typesafe.person = {"junk": 0.99}
+    run_id, _ = world.scan()
+    world.store.correct(ME, "junk", False)
+    pipeline.apply(BOX, world.gmail(), world.store, run_id)
+    pipeline.undo(world.gmail(), world.store, run_id)
+    assert world.scan()[1]["junk"].outcome == "protected"
+    world.store.correct(ME, "junk", False)
+    assert world.scan()[1]["junk"].outcome == "act"
+
+
+def test_listed_sender_matches_without_jev_but_protection_still_wins(world):
+    world.google.add("ad", "shop@example.net", "ad")
+    world.google.add("code", "shop@example.net", "Your login code is 123456")
+    rule = replace(RULE, senders=frozenset({"shop@example.net"}))
+    _, verdicts = world.scan(replace(BOX, rules=(rule,)))
+    assert {k: v.outcome for k, v in verdicts.items()} == {"ad": "act", "code": "protected"}
+    assert world.typesafe.asked == []
