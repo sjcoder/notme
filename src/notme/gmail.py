@@ -101,6 +101,8 @@ class Gmail:
             return self._http.request(method, API + path, headers=headers, **kwargs)
 
         response = send("Gmail", call, retry=_is_rate_limit, sleep=self._sleep)
+        if response.status_code == 204:
+            return {}
         if response.status_code != 200:
             try:
                 detail = response.json()["error"]["message"]
@@ -112,19 +114,26 @@ class Gmail:
     def address(self) -> str:
         return self._call("GET", "profile")["emailAddress"]
 
-    def list(self, query: str, limit: int | None = None) -> list[tuple[str, str]]:
+    def list(
+        self, query: str = "", limit: int | None = None, label: str | None = None
+    ) -> list[tuple[str, str]]:
         """(message ID, thread ID) pairs, newest first."""
         found: list[tuple[str, str]] = []
         page = None
         while limit is None or len(found) < limit:
             size = 500 if limit is None else min(500, limit - len(found))
-            params = {"q": query, "maxResults": size} | ({"pageToken": page} if page else {})
+            params: dict[str, Any] = {"q": query, "maxResults": size}
+            params |= {"labelIds": label} if label else {}
+            params |= {"pageToken": page} if page else {}
             answer = self._call("GET", "messages", params=params)
             found += [(m["id"], m["threadId"]) for m in answer.get("messages", [])]
             page = answer.get("nextPageToken")
             if not page:
                 break
         return found
+
+    def ids(self, query: str = "", label: str | None = None) -> set[str]:
+        return {message_id for message_id, _ in self.list(query, label=label)}
 
     def get(self, message_id: str) -> dict[str, Any]:
         return self._call("GET", f"messages/{message_id}", params={"format": "full"})
@@ -136,19 +145,16 @@ class Gmail:
         values = [h["value"] for h in raw.get("payload", {}).get("headers", [])]
         return {address.lower() for _, address in getaddresses(values) if "@" in address}
 
-    def labels_of(self, message_id: str) -> set[str]:
-        answer = self._call("GET", f"messages/{message_id}", params={"format": "minimal"})
-        return set(answer.get("labelIds", []))
-
     def label_id(self, name: str) -> str:
         for label in self._call("GET", "labels").get("labels", []):
             if label["name"].lower() == name.lower():
                 return label["id"]
         return self._call("POST", "labels", json={"name": name})["id"]
 
-    def modify(self, message_id: str, add: list[str], remove: list[str]) -> None:
-        body = {"addLabelIds": add, "removeLabelIds": remove}
-        self._call("POST", f"messages/{message_id}/modify", json=body)
+    def modify(self, message_ids: list[str], add: list[str], remove: list[str]) -> None:
+        """Make the same label change to up to 1,000 messages in one request."""
+        body = {"ids": message_ids, "addLabelIds": add, "removeLabelIds": remove}
+        self._call("POST", "messages/batchModify", json=body)
 
 
 def login(cfg: config.Config, address: str, *, allow_changes: bool, port: int = 0) -> None:

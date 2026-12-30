@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
@@ -116,11 +117,12 @@ class Store:
     def correct(self, mailbox: str, message_id: str, mine: bool) -> None:
         self._write("INSERT OR REPLACE INTO correction VALUES (?, ?, ?)", mailbox, message_id, mine)
 
-    def forget_not_mine(self, mailbox: str, message_id: str) -> None:
-        self._write(
-            "DELETE FROM correction WHERE mailbox = ? AND message_id = ? AND mine = 0",
-            mailbox, message_id,
-        )  # fmt: skip
+    def forget_not_mine(self, mailbox: str, message_ids: Iterable[str]) -> None:
+        with self.db:
+            self.db.executemany(
+                "DELETE FROM correction WHERE mailbox = ? AND message_id = ? AND mine = 0",
+                [(mailbox, message_id) for message_id in message_ids],
+            )
 
     def undone(self, mailbox: str) -> set[str]:
         rows = self.db.execute(
@@ -183,19 +185,27 @@ class Store:
     def changes(self, run_id: int) -> list[sqlite3.Row]:
         return self.db.execute("SELECT * FROM change WHERE run_id = ?", (run_id,)).fetchall()
 
-    def save_change(
-        self, run_id: int, mailbox: str, message_id: str, added: list[str], removed: list[str]
+    def save_changes(
+        self,
+        run_id: int,
+        mailbox: str,
+        message_ids: Iterable[str],
+        added: list[str],
+        removed: list[str],
     ) -> None:
-        self._write(
-            "INSERT OR REPLACE INTO change VALUES (?, ?, ?, ?, ?, 'pending', ?)",
-            run_id, mailbox, message_id, json.dumps(added), json.dumps(removed), time.time(),
-        )  # fmt: skip
+        plan = json.dumps(added), json.dumps(removed), "pending", time.time()
+        with self.db:
+            self.db.executemany(
+                "INSERT OR REPLACE INTO change VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [(run_id, mailbox, message_id, *plan) for message_id in message_ids],
+            )
 
-    def set_change(self, run_id: int, message_id: str, state: str) -> None:
-        self._write(
-            "UPDATE change SET state = ?, at = ? WHERE run_id = ? AND message_id = ?",
-            state, time.time(), run_id, message_id,
-        )  # fmt: skip
+    def set_changes(self, run_id: int, message_ids: Iterable[str], state: str) -> None:
+        with self.db:
+            self.db.executemany(
+                "UPDATE change SET state = ?, at = ? WHERE run_id = ? AND message_id = ?",
+                [(state, time.time(), run_id, message_id) for message_id in message_ids],
+            )
 
     def mark_applied(self, run_id: int) -> None:
         self._write("UPDATE run SET applied = ? WHERE id = ?", time.time(), run_id)

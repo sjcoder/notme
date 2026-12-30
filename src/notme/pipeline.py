@@ -19,7 +19,7 @@ from .message import Message
 from .store import Store, Verdict
 
 WORKERS = 12
-BATCH = 200
+BATCH = 500
 ORDER = ("act", "review", "noted", "error", "protected", "keep")
 
 
@@ -219,47 +219,45 @@ def apply(mailbox: Mailbox, gmail: Gmail, store: Store, run_id: int) -> Counter[
         )
     known = store.messages(mailbox.address)
     corrections = store.corrections(mailbox.address)
-    finished = {c["message_id"] for c in store.changes(run_id) if c["state"] == "done"}
+    earlier = {c["message_id"]: c["state"] for c in store.changes(run_id)}
     sent_threads = {thread for _, thread in gmail.list("in:sent")}
+    # The owner may have moved, starred, answered or claimed a message since the scan.
+    available = gmail.ids("in:inbox -is:starred")
     counts: Counter[str] = Counter()
-    todo: dict[str, Verdict] = {}
+    todo: dict[tuple[str, str], list[str]] = {}
     for verdict in store.verdicts(run_id):
         msg = known.get(verdict.message_id)
-        if verdict.outcome != "act" or verdict.message_id in finished or msg is None:
+        if verdict.outcome != "act" or msg is None or earlier.get(msg.id) == "done":
             continue
-        # The owner may have done something about it since the scan.
-        if (
-            corrections.get(msg.id) is True
+        if msg.id not in available and earlier.get(msg.id) == "pending":
+            # An interrupted run had already sent this change.
+            store.set_changes(run_id, [msg.id], "done")
+            counts["changed"] += 1
+        elif (
+            msg.id not in available
+            or corrections.get(msg.id) is True
             or mailbox.protects(msg.from_addr)
             or msg.thread_id in sent_threads
         ):
             counts["skipped"] += 1
         else:
-            todo[msg.id] = verdict
-    label_ids: dict[str, str] = {}
-    for batch in batched(todo, BATCH):
-        plans: dict[str, tuple[list[str], list[str]]] = {}
-        for message_id, current in parallel(gmail.labels_of, batch):
-            if isinstance(current, ApiError):
-                counts["failed"] += 1
-            elif "INBOX" not in current or "STARRED" in current:
-                counts["skipped"] += 1
-            else:
-                verdict = todo[message_id]
-                if verdict.label not in label_ids:
-                    label_ids[verdict.label] = gmail.label_id(verdict.label)
-                label = label_ids[verdict.label]
-                add = [] if label in current else [label]
-                remove = ["INBOX"] if verdict.action == "archive" else []
-                plans[message_id] = add, remove
+            todo.setdefault((verdict.label, verdict.action), []).append(msg.id)
+    for (name, action), wanted in todo.items():
+        label = gmail.label_id(name)
+        labelled = gmail.ids(label=label)
+        remove = ["INBOX"] if action == "archive" else []
+        for add in ([], [label]):
+            ids = [i for i in wanted if (i in labelled) == (not add)]
+            for batch in batched(ids if add or remove else [], BATCH):
                 # Saved before the change, so a crash in the middle can still be undone.
-                store.save_change(run_id, mailbox.address, message_id, add, remove)
-        for message_id, result in parallel(lambda i: gmail.modify(i, *plans[i]), plans):  # noqa: B023
-            if isinstance(result, ApiError):
-                counts["failed"] += 1
-                continue
-            store.set_change(run_id, message_id, "done")
-            counts["changed"] += 1
+                store.save_changes(run_id, mailbox.address, batch, add, remove)
+                try:
+                    gmail.modify(list(batch), add, remove)
+                except ApiError:
+                    counts["failed"] += len(batch)
+                    continue
+                store.set_changes(run_id, batch, "done")
+                counts["changed"] += len(batch)
     store.mark_applied(run_id)
     return counts
 
@@ -269,25 +267,27 @@ def undo(gmail: Gmail, store: Store, run_id: int) -> Counter[str]:
     if not gmail.can_modify:
         raise NotmeError("this login is read-only, so it cannot undo")
     counts: Counter[str] = Counter()
-    changes = {c["message_id"]: c for c in store.changes(run_id) if c["state"] != "undone"}
-
-    def restore(message_id: str) -> bool:
-        if "TRASH" in gmail.labels_of(message_id):
-            return False
-        change = changes[message_id]
-        gmail.modify(message_id, json.loads(change["removed"]), json.loads(change["added"]))
-        return True
-
-    for message_id, result in parallel(restore, changes):
-        if isinstance(result, ApiError):
-            counts["gone" if result.status == 404 else "failed"] += 1
-        elif not result:
+    trash = gmail.ids("in:trash")
+    groups: dict[tuple[str, str, str], list[str]] = {}
+    for change in store.changes(run_id):
+        if change["state"] == "undone":
+            continue
+        if change["message_id"] in trash:
             counts["skipped (now in Trash)"] += 1
-        else:
-            store.set_change(run_id, message_id, "undone")
+            continue
+        key = change["mailbox"], change["added"], change["removed"]
+        groups.setdefault(key, []).append(change["message_id"])
+    for (address, added, removed), ids in groups.items():
+        for batch in batched(ids, BATCH):
+            try:
+                gmail.modify(list(batch), json.loads(removed), json.loads(added))
+            except ApiError:
+                counts["failed"] += len(batch)
+                continue
+            store.set_changes(run_id, batch, "undone")
             # Undoing is the newer opinion, so an older "not mine" must not archive it again.
-            store.forget_not_mine(changes[message_id]["mailbox"], message_id)
-            counts["restored"] += 1
+            store.forget_not_mine(address, batch)
+            counts["restored"] += len(batch)
     if not counts["failed"]:
         store.mark_undone(run_id)
     return counts

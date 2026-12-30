@@ -25,7 +25,7 @@ BOX = config.Mailbox(ME, "Alex Example", frozenset({"friend@example.org"}), (RUL
 class FakeGmail:
     def __init__(self):
         self.mail, self.sent_to, self.sent_threads, self.writes = {}, set(), [], []
-        self.sent_status = 200
+        self.sent_status, self.modify_status = 200, 204
 
     def add(
         self,
@@ -62,7 +62,7 @@ class FakeGmail:
                 return httpx.Response(200, json={"id": "L1"})
             return httpx.Response(200, json={"labels": []})
         if path == "messages":
-            query = request.url.params["q"]
+            query, label = request.url.params["q"], request.url.params.get("labelIds")
             if query == "in:sent":
                 found = [{"id": "sent-" + t, "threadId": t} for t in self.sent_threads]
                 found += [{"id": "sent-" + a, "threadId": a} for a in self.sent_to]
@@ -70,20 +70,23 @@ class FakeGmail:
                 found = [
                     {"id": m["id"], "threadId": m["threadId"]}
                     for m in self.mail.values()
-                    if "INBOX" in m["labelIds"]
+                    if (label or ("TRASH" if query == "in:trash" else "INBOX")) in m["labelIds"]
+                    and not ("-is:starred" in query and "STARRED" in m["labelIds"])
                 ]
             return httpx.Response(200, json={"messages": found})
-        id, _, action = path.removeprefix("messages/").partition("/")
+        if path == "messages/batchModify":
+            body = json.loads(request.content)
+            self.writes.append(body)
+            for id in body["ids"]:
+                labels = set(self.mail[id]["labelIds"]) - set(body["removeLabelIds"])
+                self.mail[id]["labelIds"] = sorted(labels | set(body["addLabelIds"]))
+            return httpx.Response(self.modify_status)
+        id = path.removeprefix("messages/")
         if id.startswith("sent-"):
             if self.sent_status != 200:
                 return httpx.Response(self.sent_status)
             header = {"name": "To", "value": f"Somebody <{id.removeprefix('sent-').upper()}>"}
             return httpx.Response(200, json={"payload": {"headers": [header]}})
-        if action == "modify":
-            body = json.loads(request.content)
-            self.writes.append((id, body))
-            labels = set(self.mail[id]["labelIds"]) - set(body["removeLabelIds"])
-            self.mail[id]["labelIds"] = sorted(labels | set(body["addLabelIds"]))
         return httpx.Response(200, json=self.mail[id])
 
 
@@ -280,3 +283,15 @@ def test_scan_stops_if_it_cannot_tell_who_the_owner_knows(world):
     with pytest.raises(NotmeError):
         world.scan()
     assert world.typesafe.asked == []
+
+
+def test_interrupted_apply_can_be_finished_or_undone(world):
+    world.google.add("junk", "a@example.net", "junk")
+    world.typesafe.person = {"junk": 0.99}
+    run_id, _ = world.scan()
+    world.google.modify_status = 400  # the change happens, but the answer is lost
+    assert pipeline.apply(BOX, world.gmail(), world.store, run_id) == {"failed": 1}
+    world.google.modify_status = 204
+    assert pipeline.apply(BOX, world.gmail(), world.store, run_id) == {"changed": 1}
+    assert pipeline.undo(world.gmail(), world.store, run_id) == {"restored": 1}
+    assert set(world.google.mail["junk"]["labelIds"]) == {"INBOX", "UNREAD"}
