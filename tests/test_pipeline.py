@@ -412,3 +412,16 @@ def test_trash_only_takes_archived_junk_and_can_be_undone(world):
     assert in_trash == ["junk"]
     assert pipeline.undo(world.gmail(), world.store, trash_run) == {"restored": 1}
     assert {k: set(m["labelIds"]) for k, m in world.google.mail.items()} == before
+
+
+def test_trash_can_be_limited_to_one_run(world):
+    world.google.add("one", "one@example.net", "one")
+    world.typesafe.person = {"one": 0.99, "two": 0.99}
+    first, _ = world.scan()
+    pipeline.apply(BOX, world.gmail(), world.store, first)
+    world.google.add("two", "two@example.net", "two")
+    second, _ = world.scan()
+    pipeline.apply(BOX, world.gmail(), world.store, second)
+    pipeline.trash(BOX, world.gmail(), world.store, [], True, second)
+    assert "TRASH" in world.google.mail["two"]["labelIds"]
+    assert "TRASH" not in world.google.mail["one"]["labelIds"]

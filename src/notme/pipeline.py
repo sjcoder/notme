@@ -345,9 +345,14 @@ def undo(gmail: Gmail, store: Store, run_id: int) -> Counter[str]:
 
 
 def trash(
-    mailbox: Mailbox, gmail: Gmail, store: Store, rules: Collection[str], send: bool
+    mailbox: Mailbox,
+    gmail: Gmail,
+    store: Store,
+    rules: Collection[str],
+    send: bool,
+    only_run: int | None = None,
 ) -> tuple[int | None, Counter[str]]:
-    """Move mail these rules archived to the Trash, which Gmail empties after 30 days.
+    """Move mail these rules (or one run) archived to the Trash, emptied by Gmail in 30 days.
 
     Returns the run that can undo it, and how many messages each rule accounts for.
     """
@@ -360,10 +365,10 @@ def trash(
     # Only what is still archived: not moved back, starred or thrown away since.
     archived = gmail.ids("-in:inbox -is:starred")
     chosen: list[Verdict] = []
-    for message_id, rule in store.archived(mailbox.address).items():
+    for message_id, rule in store.archived(mailbox.address, only_run).items():
         msg = known.get(message_id)
         if (
-            rule in rules
+            (rule in rules or not rules)
             and message_id in archived
             and msg is not None
             and corrections.get(message_id) is not True

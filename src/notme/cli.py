@@ -47,7 +47,8 @@ def _parser() -> argparse.ArgumentParser:
         "trash", help="move archived junk to the Trash; only counts it unless --go"
     )
     bin_.add_argument("--mailbox")
-    bin_.add_argument("--rule", action="append", required=True, help="which rule's mail")
+    bin_.add_argument("--rule", action="append", default=[], help="only this rule's mail")
+    bin_.add_argument("--run", type=int, help="only what this run archived")
     bin_.add_argument("--go", action="store_true", help="really move it")
     leave = commands.add_parser(
         "unsubscribe", help="one-click unsubscribe; only shows what is possible unless --send"
@@ -160,9 +161,11 @@ def _run(args: argparse.Namespace) -> tuple[dict[str, Any], str]:
         return data, text
 
     if args.command == "trash":
+        if not args.rule and args.run is None:
+            raise NotmeError("choose what to trash with --rule or --run")
         mailbox = cfg.mailbox(args.mailbox)
         box = gmail.Gmail.open(cfg, mailbox.address)
-        moved, counts = pipeline.trash(mailbox, box, store, args.rule, args.go)
+        moved, counts = pipeline.trash(mailbox, box, store, args.rule, args.go, args.run)
         text = _counts(counts)
         if moved:
             text += f"\nMoved to Trash. Within 30 days, to reverse: notme undo {moved}"
