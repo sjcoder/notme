@@ -67,6 +67,7 @@ When you trust it:
 ```sh
 notme login you@gmail.com --allow-changes
 notme apply 1                              # do exactly what run 1 said
+notme apply 1 --rule not-me                # or only one rule's part of it
 notme undo 1                               # changed your mind
 notme scan --apply                         # scan and act in one go
 notme scan --all                           # the whole inbox, not just the newest 500

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from itertools import batched
@@ -229,8 +229,10 @@ def _correspondents(gmail: Gmail, store: Store, address: str) -> tuple[set[str],
     return {thread for _, thread in sent}, store.written_to(address)
 
 
-def apply(mailbox: Mailbox, gmail: Gmail, store: Store, run_id: int) -> Counter[str]:
-    """Carry out exactly what a reviewed run said it would do."""
+def apply(
+    mailbox: Mailbox, gmail: Gmail, store: Store, run_id: int, rules: Collection[str] = ()
+) -> Counter[str]:
+    """Carry out exactly what a reviewed run said it would do, or only some rules' part of it."""
     run = store.run(run_id)
     if run["mailbox"] != mailbox.address:
         raise NotmeError(f"run {run_id} belongs to another mailbox")
@@ -251,6 +253,8 @@ def apply(mailbox: Mailbox, gmail: Gmail, store: Store, run_id: int) -> Counter[
     for verdict in store.verdicts(run_id):
         msg = known.get(verdict.message_id)
         if verdict.outcome != "act" or msg is None or earlier.get(msg.id) == "done":
+            continue
+        if rules and verdict.rule not in rules:
             continue
         if msg.id not in available and earlier.get(msg.id) == "pending":
             # An interrupted run had already sent this change.

@@ -41,6 +41,7 @@ def _parser() -> argparse.ArgumentParser:
     whose.add_argument("--mine", action="store_true")
     whose.add_argument("--not-mine", action="store_true")
     apply = commands.add_parser("apply", help="label and archive what a dry run found")
+    apply.add_argument("--rule", action="append", default=[], help="only this rule (repeatable)")
     undo = commands.add_parser("undo", help="reverse the changes a run made")
     leave = commands.add_parser(
         "unsubscribe", help="one-click unsubscribe; only shows what is possible unless --send"
@@ -189,7 +190,10 @@ def _run(args: argparse.Namespace) -> tuple[dict[str, Any], str]:
             lines.append("Nothing was sent. Add --send to unsubscribe.")
         return {"sent": args.send, "result": results}, "\n".join(lines)
     if args.command == "apply":
-        done = pipeline.apply(cfg.mailbox(address), box, store, run_id)
+        known_rules = {v.rule for v in verdicts if v.outcome == "act"}
+        if not set(args.rule) <= known_rules:
+            raise NotmeError(f"run {run_id} has matches only for: {', '.join(sorted(known_rules))}")
+        done = pipeline.apply(cfg.mailbox(address), box, store, run_id, args.rule)
         text = f"{_counts(done)}. To reverse: notme undo {run_id}"
     else:
         done = pipeline.undo(box, store, run_id)

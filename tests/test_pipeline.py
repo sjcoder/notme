@@ -326,3 +326,16 @@ def test_not_mine_correction_is_acted_on(world):
     assert verdicts["m"].outcome == "keep"
     world.store.correct(ME, "m", False)
     assert world.scan()[1]["m"].outcome == "act"
+
+
+def test_apply_can_be_limited_to_some_rules(world):
+    world.google.add("junk", "a@example.net", "junk")
+    world.google.add("ad", "deals@example.net", "ad")
+    world.typesafe.person = {"junk": 0.99}
+    ads = config.Rule("ads", senders=frozenset({"deals@example.net"}), label="notme/ads")
+    box = replace(BOX, rules=(RULE, ads))
+    run_id, _ = world.scan(box)
+    assert pipeline.apply(box, world.gmail(), world.store, run_id, ["ads"]) == {"changed": 1}
+    assert "INBOX" in world.google.mail["junk"]["labelIds"]
+    assert pipeline.apply(box, world.gmail(), world.store, run_id) == {"changed": 1}
+    assert "INBOX" not in world.google.mail["junk"]["labelIds"]
