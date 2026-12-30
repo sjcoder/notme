@@ -296,9 +296,11 @@ def apply(
     for (name, action), wanted in todo.items():
         label = gmail.label_id(name)
         labelled = gmail.ids(label=label)
-        remove = ["INBOX"] if action == "archive" else []
-        for add in ([], [label]):
-            ids = [i for i in wanted if (i in labelled) == (not add)]
+        remove = [] if action == "label" else ["INBOX"]
+        extra = ["TRASH"] if action == "trash" else []
+        for new in ([], [label]):
+            add = new + extra
+            ids = [i for i in wanted if (i in labelled) == (not new)]
             for batch in batched(ids if add or remove else [], BATCH):
                 # Saved before the change, so a crash in the middle can still be undone.
                 store.save_changes(run_id, mailbox.address, batch, add, remove)

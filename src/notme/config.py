@@ -15,7 +15,8 @@ from typing import Any
 
 from . import NotmeError
 
-ACTIONS = ("archive", "label", "report")  # report: a trial rule that never changes mail
+# report: a trial rule that never changes mail. trash: only for senders the owner lists.
+ACTIONS = ("archive", "label", "report", "trash")
 DEFAULT_MODEL = "jev-1.16.0"
 
 
@@ -274,6 +275,8 @@ def _rule(raw: Any, where: str) -> Rule:
     action = raw.get("action", "archive")
     if action not in ACTIONS:
         raise NotmeError(f"{where}: action must be one of {', '.join(ACTIONS)}")
+    if action == "trash" and names:
+        raise NotmeError(f"{where}: only a rule without questions may use the trash action")
     label = _text(raw, "label", where, f"notme/{name}")
     return Rule(
         name,

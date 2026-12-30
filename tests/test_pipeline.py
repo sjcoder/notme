@@ -425,3 +425,16 @@ def test_trash_can_be_limited_to_one_run(world):
     pipeline.trash(BOX, world.gmail(), world.store, [], True, second)
     assert "TRASH" in world.google.mail["two"]["labelIds"]
     assert "TRASH" not in world.google.mail["one"]["labelIds"]
+
+
+def test_listed_senders_can_go_straight_to_the_trash(world):
+    world.google.add("receipt", "orders@example.net", "receipt")
+    before = set(world.google.mail["receipt"]["labelIds"])
+    senders = frozenset({"orders@example.net"})
+    rule = config.Rule("orders", senders=senders, action="trash", label="notme/orders")
+    box = replace(BOX, rules=(RULE, rule))
+    run_id, _ = world.scan(box)
+    pipeline.apply(box, world.gmail(), world.store, run_id)
+    assert set(world.google.mail["receipt"]["labelIds"]) == {"L1", "TRASH", "UNREAD"}
+    pipeline.undo(world.gmail(), world.store, run_id)
+    assert set(world.google.mail["receipt"]["labelIds"]) == before

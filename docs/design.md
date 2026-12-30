@@ -22,7 +22,8 @@
 ## Safety rules
 
 - Dry run is the default. Changing a mailbox needs an explicit flag.
-- Never delete permanently. Rules only label and archive.
+- Never delete permanently. Rules only label and archive, except that a rule which is just a list
+  of senders may use the Trash. A classifier answer alone never puts mail there.
 - `trash` is a separate, explicit step for chosen rules. It skips mail the owner starred, moved
   back or claimed, and mail from people they know. `undo` works until Gmail empties the Trash.
 - `undo` restores exactly the labels a run changed.

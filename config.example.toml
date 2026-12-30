@@ -43,6 +43,7 @@ direct_only = true                      # when you were only copied in, ask me i
 # [[mailbox.rule]]
 # name = "marketing"
 # senders = ["deals@example.net"]
+# action = "trash"                      # only allowed for rules without questions
 
 # Any rule can wait until mail is old enough.
 # [[mailbox.rule]]
