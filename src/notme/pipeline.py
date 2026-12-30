@@ -6,6 +6,8 @@ import json
 from collections import Counter
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass
+from itertools import batched
 from typing import Any
 
 from . import NotmeError, message
@@ -16,11 +18,12 @@ from .jev import Jev, fingerprint
 from .message import Message
 from .store import Store, Verdict
 
-WORKERS = 8
+WORKERS = 12
+BATCH = 200
 ORDER = ("act", "review", "noted", "error", "protected", "keep")
 
 
-def _parallel(work: Callable[[Any], Any], items: Iterable[Any]) -> Iterable[tuple[Any, Any]]:
+def parallel(work: Callable[[Any], Any], items: Iterable[Any]) -> Iterable[tuple[Any, Any]]:
     """Yield (item, result or ApiError) as each finishes. Any other error stops everything."""
     pool = ThreadPoolExecutor(WORKERS)
     try:
@@ -32,6 +35,14 @@ def _parallel(work: Callable[[Any], Any], items: Iterable[Any]) -> Iterable[tupl
                 yield futures[future], exc
     finally:
         pool.shutdown(cancel_futures=True)
+
+
+@dataclass(frozen=True)
+class _Outcome:
+    msg: Message
+    verdict: Verdict | None
+    answers: dict[str, float] | None = None
+    tokens: int = 0
 
 
 def all_questions(rules: Iterable[Rule]) -> dict[str, Question]:
@@ -101,7 +112,7 @@ def scan(
     gmail: Gmail,
     jev: Jev,
     store: Store,
-    limit: int,
+    limit: int | None,
     progress: Callable[[str], None] = lambda _: None,
 ) -> tuple[int, int]:
     """Judge the newest messages and save the run. Never changes the mailbox.
@@ -114,84 +125,75 @@ def scan(
     sent_threads = {thread for _, thread in gmail.list("in:sent")}
 
     known = store.messages(address)
-    texts: dict[str, str] = {}
-    verdicts: dict[str, Verdict] = {}
-
-    def fetch(ids: list[str]) -> None:
-        for message_id, result in _parallel(lambda i: message.parse(gmail.get(i)), ids):
-            if isinstance(result, ApiError):
-                verdicts[message_id] = Verdict(message_id, "error", str(result))
-                continue
-            known[message_id], texts[message_id] = result
-            store.save_message(address, known[message_id])
-
-    fetch([i for i in wanted if i not in known])
-
     written_to = store.written_to(address)
-    senders = {known[i].from_addr for i in wanted if i in known} - written_to - {"", address}
-    unchecked: set[str] = set()
-    for sender, result in _parallel(lambda s: _wrote_to(gmail, s), senders):
-        if isinstance(result, ApiError):
-            unchecked.add(sender)
-        elif result:
-            written_to.add(sender)
-            store.save_written_to(address, sender)
-
+    strangers: set[str] = set()
     corrections, undone = store.corrections(address), store.undone(address)
     questions = all_questions(mailbox.rules)
     mark = fingerprint(jev.model, mailbox.profile, questions)
     answers = store.answers(address, mark)
-    to_judge = []
-    for message_id in wanted:
-        if message_id in verdicts:
-            continue
-        msg = known[message_id]
-        if corrections.get(message_id) is True:
-            verdict = Verdict(message_id, "protected", "you said this is yours")
-        elif message_id in undone and message_id not in corrections:
-            verdict = Verdict(message_id, "protected", "you undid a change to this before")
-        elif msg.from_addr in unchecked:
-            verdict = Verdict(message_id, "error", "could not check whether you know the sender")
-        else:
-            verdict = protection(mailbox, msg, sent_threads, written_to) or listed(mailbox, msg)
-        if verdict:
-            verdicts[message_id] = verdict
-        elif message_id not in answers:
-            to_judge.append(message_id)
 
-    progress(f"{len(verdicts)} settled locally; asking Jev about {len(to_judge)}")
-    fetch([i for i in to_judge if i not in texts])
-    to_judge = [i for i in to_judge if i not in verdicts]
-    tokens = 0
+    def settle(msg: Message) -> Verdict | None:
+        """Decide without Jev, when that is possible."""
+        if corrections.get(msg.id) is True:
+            return Verdict(msg.id, "protected", "you said this is yours")
+        if msg.id in undone and msg.id not in corrections:
+            return Verdict(msg.id, "protected", "you undid a change to this before")
+        sender = msg.from_addr
+        if sender not in written_to and sender not in strangers and sender != address:
+            (written_to if _wrote_to(gmail, sender) else strangers).add(sender)
+        return protection(mailbox, msg, sent_threads, written_to) or listed(mailbox, msg)
 
-    def judge(message_id: str) -> tuple[dict[str, float], int]:
-        email = message.for_classifier(known[message_id], texts[message_id])
-        return jev.ask(mailbox.profile, email, questions)
+    def process(message_id: str) -> _Outcome:
+        """Runs in a worker thread, so it leaves all storing to the caller."""
+        msg, text = known.get(message_id), None
+        if msg is None:
+            msg, text = message.parse(gmail.get(message_id))
+        try:
+            verdict = settle(msg)
+            if verdict or message_id in answers:
+                return _Outcome(msg, verdict)
+            if text is None:
+                text = message.parse(gmail.get(message_id))[1]
+            found, tokens = jev.ask(mailbox.profile, message.for_classifier(msg, text), questions)
+        except ApiError as exc:
+            return _Outcome(msg, Verdict(message_id, "error", str(exc)))
+        return _Outcome(msg, None, found, tokens)
 
-    for message_id, result in _parallel(judge, to_judge):
+    verdicts: list[Verdict] = []
+    total = 0
+    saved_written_to = set(written_to)
+    for done, (message_id, result) in enumerate(parallel(process, wanted), 1):
+        if done % 1000 == 0:
+            progress(f"{done} of {len(wanted)} done")
         if isinstance(result, ApiError):
-            verdicts[message_id] = Verdict(message_id, "error", str(result))
+            verdicts.append(Verdict(message_id, "error", str(result)))
             continue
-        answers[message_id], used = result
-        tokens += used
-        store.save_answers(address, message_id, mark, answers[message_id])
-    for message_id in wanted:
-        if message_id not in verdicts:
-            verdicts[message_id] = decide(mailbox.rules, message_id, answers[message_id])
+        if message_id not in known:
+            known[message_id] = result.msg
+            store.save_message(address, result.msg)
+        sender = result.msg.from_addr
+        if sender in written_to and sender not in saved_written_to:
+            saved_written_to.add(sender)
+            store.save_written_to(address, sender)
+        if result.answers is not None:
+            total += result.tokens
+            answers[message_id] = result.answers
+            store.save_answers(address, message_id, mark, result.answers)
+        verdicts.append(result.verdict or decide(mailbox.rules, message_id, answers[message_id]))
 
     ranked = sorted(
-        verdicts.values(),
+        verdicts,
         key=lambda v: (
             ORDER.index(v.outcome),
             -(v.score or 0),
             -known[v.message_id].date_ms if v.message_id in known else 0,
         ),
     )
-    return store.save_run(address, ranked), tokens
+    return store.save_run(address, ranked), total
 
 
 def _wrote_to(gmail: Gmail, sender: str) -> bool:
-    if not all(c.isalnum() or c in "@.+-_=" for c in sender):
+    if "@" not in sender or not all(c.isalnum() or c in "@.+-_=" for c in sender):
         return False  # not a plain address, so it cannot be put in a search safely
     return bool(gmail.list(f"in:sent {{to:{sender} cc:{sender} bcc:{sender}}}", 1))
 
@@ -211,8 +213,8 @@ def apply(mailbox: Mailbox, gmail: Gmail, store: Store, run_id: int) -> Counter[
     corrections = store.corrections(mailbox.address)
     finished = {c["message_id"] for c in store.changes(run_id) if c["state"] == "done"}
     sent_threads = {thread for _, thread in gmail.list("in:sent")}
-    label_ids: dict[str, str] = {}
     counts: Counter[str] = Counter()
+    todo: dict[str, Verdict] = {}
     for verdict in store.verdicts(run_id):
         msg = known.get(verdict.message_id)
         if verdict.outcome != "act" or verdict.message_id in finished or msg is None:
@@ -224,24 +226,32 @@ def apply(mailbox: Mailbox, gmail: Gmail, store: Store, run_id: int) -> Counter[
             or msg.thread_id in sent_threads
         ):
             counts["skipped"] += 1
-            continue
-        try:
-            current = gmail.labels_of(msg.id)
-            if "INBOX" not in current or "STARRED" in current:
+        else:
+            todo[msg.id] = verdict
+    label_ids: dict[str, str] = {}
+    for batch in batched(todo, BATCH):
+        plans: dict[str, tuple[list[str], list[str]]] = {}
+        for message_id, current in parallel(gmail.labels_of, batch):
+            if isinstance(current, ApiError):
+                counts["failed"] += 1
+            elif "INBOX" not in current or "STARRED" in current:
                 counts["skipped"] += 1
+            else:
+                verdict = todo[message_id]
+                if verdict.label not in label_ids:
+                    label_ids[verdict.label] = gmail.label_id(verdict.label)
+                label = label_ids[verdict.label]
+                add = [] if label in current else [label]
+                remove = ["INBOX"] if verdict.action == "archive" else []
+                plans[message_id] = add, remove
+                # Saved before the change, so a crash in the middle can still be undone.
+                store.save_change(run_id, mailbox.address, message_id, add, remove)
+        for message_id, result in parallel(lambda i: gmail.modify(i, *plans[i]), plans):  # noqa: B023
+            if isinstance(result, ApiError):
+                counts["failed"] += 1
                 continue
-            if verdict.label not in label_ids:
-                label_ids[verdict.label] = gmail.label_id(verdict.label)
-            add = [i for i in (label_ids[verdict.label],) if i not in current]
-            remove = ["INBOX"] if verdict.action == "archive" else []
-            # Saved first, so a crash in the middle can still be undone.
-            store.save_change(run_id, mailbox.address, msg.id, add, remove)
-            gmail.modify(msg.id, add, remove)
-        except ApiError:
-            counts["failed"] += 1
-            continue
-        store.set_change(run_id, msg.id, "done")
-        counts["changed"] += 1
+            store.set_change(run_id, message_id, "done")
+            counts["changed"] += 1
     store.mark_applied(run_id)
     return counts
 
@@ -251,22 +261,25 @@ def undo(gmail: Gmail, store: Store, run_id: int) -> Counter[str]:
     if not gmail.can_modify:
         raise NotmeError("this login is read-only, so it cannot undo")
     counts: Counter[str] = Counter()
-    for change in store.changes(run_id):
-        if change["state"] == "undone":
-            continue
-        added, removed = json.loads(change["added"]), json.loads(change["removed"])
-        try:
-            if "TRASH" in gmail.labels_of(change["message_id"]):
-                counts["skipped (now in Trash)"] += 1
-                continue
-            gmail.modify(change["message_id"], add=removed, remove=added)
-        except ApiError as exc:
-            counts["gone" if exc.status == 404 else "failed"] += 1
-            continue
-        store.set_change(run_id, change["message_id"], "undone")
-        # Undoing is the newer opinion, so an older "not mine" must not archive it again.
-        store.forget_not_mine(change["mailbox"], change["message_id"])
-        counts["restored"] += 1
+    changes = {c["message_id"]: c for c in store.changes(run_id) if c["state"] != "undone"}
+
+    def restore(message_id: str) -> bool:
+        if "TRASH" in gmail.labels_of(message_id):
+            return False
+        change = changes[message_id]
+        gmail.modify(message_id, json.loads(change["removed"]), json.loads(change["added"]))
+        return True
+
+    for message_id, result in parallel(restore, changes):
+        if isinstance(result, ApiError):
+            counts["gone" if result.status == 404 else "failed"] += 1
+        elif not result:
+            counts["skipped (now in Trash)"] += 1
+        else:
+            store.set_change(run_id, message_id, "undone")
+            # Undoing is the newer opinion, so an older "not mine" must not archive it again.
+            store.forget_not_mine(changes[message_id]["mailbox"], message_id)
+            counts["restored"] += 1
     if not counts["failed"]:
         store.mark_undone(run_id)
     return counts

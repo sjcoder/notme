@@ -55,31 +55,60 @@ def _aligned(domain: str, other: str) -> bool:
     return domain == other or domain.endswith("." + other) or other.endswith("." + domain)
 
 
-def sender_verified(from_addr: str, from_headers: int, results: list[str]) -> bool:
-    """Whether Gmail itself vouched for the From domain.
+def _gmail_results(raw_results: list[str]) -> list[str]:
+    """What Gmail itself concluded, as lower-case parts such as "dkim=pass header.d=...".
 
-    Only the topmost result counts: Gmail adds its own above anything the sender wrote.
+    Only the topmost header counts: Gmail adds its own above anything the sender wrote.
     """
-    domain = from_addr.rpartition("@")[2].lower()
-    if not domain or from_headers != 1 or not results:
-        return False
+    if not raw_results:
+        return []
     # Quoted strings and comments can hold sender-chosen text that looks like a result.
-    text = re.sub(r'"(?:[^"\\]|\\.)*"', "", results[0])
+    text = re.sub(r'"(?:[^"\\]|\\.)*"', "", raw_results[0])
     while (stripped := re.sub(r"\([^()]*\)", "", text)) != text:
         text = stripped
     server, *parts = (part.strip().lower() for part in text.split(";"))
-    if server != "mx.google.com":
+    return parts if server == "mx.google.com" else []
+
+
+def _dkim_domains(parts: list[str]) -> set[str]:
+    found = (
+        re.search(r"\bheader\.[di]=(?:[^\s@]*@)?([\w.-]+)", part)
+        for part in parts
+        if re.match(r"dkim=pass\b", part)
+    )
+    return {match[1] for match in found if match}
+
+
+def sender_verified(from_addr: str, from_headers: int, results: list[str]) -> bool:
+    """Whether Gmail vouched for the From domain, by DMARC or aligned DKIM."""
+    domain = from_addr.rpartition("@")[2].lower()
+    if not domain or from_headers != 1:
         return False
+    parts = _gmail_results(results)
+    if any(_aligned(domain, signer) for signer in _dkim_domains(parts)):
+        return True
     for part in parts:
-        if re.match(r"dmarc=pass\b", part):
-            found = re.search(r"\bheader\.from=([\w.-]+)", part)
-            if found and _aligned(domain, found[1]):
-                return True
-        if re.match(r"dkim=pass\b", part):
-            found = re.search(r"\bheader\.[di]=(?:[^\s@]*@)?([\w.-]+)", part)
-            if found and _aligned(domain, found[1]):
-                return True
+        found = re.search(r"\bheader\.from=([\w.-]+)", part)
+        if re.match(r"dmarc=pass\b", part) and found and _aligned(domain, found[1]):
+            return True
     return False
+
+
+def one_click_unsubscribe(raw: Mapping[str, Any]) -> str | None:
+    """The RFC 8058 one-click URL, if a signature Gmail accepted covers it."""
+    post = _headers(raw, "List-Unsubscribe-Post")
+    links = _headers(raw, "List-Unsubscribe")
+    if len(links) != 1 or [p.strip().lower() for p in post] != ["list-unsubscribe=one-click"]:
+        return None
+    passed = _dkim_domains(_gmail_results(_headers(raw, "Authentication-Results")))
+    for signature in _headers(raw, "DKIM-Signature"):
+        pairs = (tag.partition("=") for tag in re.sub(r"\s+", "", signature).lower().split(";"))
+        tags = {name: value for name, _, value in pairs}
+        covered = set(tags.get("h", "").split(":"))
+        if tags.get("d") in passed and {"list-unsubscribe", "list-unsubscribe-post"} <= covered:
+            found = re.search(r"<\s*(https://[^<>\s]+)\s*>", links[0], re.IGNORECASE)
+            return found[1] if found else None
+    return None
 
 
 _KIND = (

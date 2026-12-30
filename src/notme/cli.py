@@ -9,7 +9,7 @@ from collections import Counter
 from datetime import datetime
 from typing import Any
 
-from . import NotmeError, config, gmail, pipeline, report
+from . import NotmeError, config, gmail, pipeline, report, unsubscribe
 from .jev import Jev
 from .message import Message
 from .store import Store, Verdict
@@ -30,7 +30,8 @@ def _parser() -> argparse.ArgumentParser:
 
     scan = commands.add_parser("scan", help="judge recent mail; a dry run unless --apply")
     scan.add_argument("--mailbox")
-    scan.add_argument("--limit", type=int, default=500)
+    scan.add_argument("--limit", type=int, default=500, help="newest messages to judge")
+    scan.add_argument("--all", action="store_true", help="judge everything, whatever the limit")
     scan.add_argument("--apply", action="store_true", help="also label and archive the matches")
 
     show = commands.add_parser("report", help="write a private HTML report of a run")
@@ -41,13 +42,19 @@ def _parser() -> argparse.ArgumentParser:
     whose.add_argument("--not-mine", action="store_true")
     apply = commands.add_parser("apply", help="label and archive what a dry run found")
     undo = commands.add_parser("undo", help="reverse the changes a run made")
+    leave = commands.add_parser(
+        "unsubscribe", help="one-click unsubscribe; only shows what is possible unless --send"
+    )
+    leave.add_argument("senders", nargs="*", help="addresses (default: a run's matches)")
+    leave.add_argument("--run", type=int, help="run ID (default: the latest)")
+    leave.add_argument("--send", action="store_true", help="really unsubscribe")
     runs = commands.add_parser("runs", help="list past runs")
 
     for command in (show, correct):
         command.add_argument("--run", type=int, help="run ID (default: the latest)")
     for command in (apply, undo):
         command.add_argument("run", type=int, help="run ID")
-    for command in (scan, show, apply, undo, runs):
+    for command in (scan, show, apply, undo, leave, runs):
         command.add_argument("--json", action="store_true")
     return parser
 
@@ -86,6 +93,12 @@ def _summary(
     }
 
 
+def _jev(cfg: config.Config) -> Jev:
+    if cfg.jev_key is None:
+        raise NotmeError("the config has no jev.key")
+    return Jev(cfg.jev_key.read(), cfg.jev_model)
+
+
 def _run(args: argparse.Namespace) -> tuple[dict[str, Any], str]:
     """Do the work and return it both as data and as text for a person."""
     cfg = config.load()
@@ -109,16 +122,19 @@ def _run(args: argparse.Namespace) -> tuple[dict[str, Any], str]:
         if args.limit < 1:
             raise NotmeError("--limit must be at least 1")
         mailbox = cfg.mailbox(args.mailbox)
-        if cfg.jev_key is None:
-            raise NotmeError("the config has no jev.key")
         box = gmail.Gmail.open(cfg, mailbox.address)
         if args.apply and not box.can_modify:
             raise NotmeError(
                 f"this login is read-only; run: notme login {mailbox.address} --allow-changes"
             )
-        jev = Jev(cfg.jev_key.read(), cfg.jev_model)
+        jev = _jev(cfg)
         run_id, tokens = pipeline.scan(
-            mailbox, box, jev, store, args.limit, lambda line: print(line, file=sys.stderr)
+            mailbox,
+            box,
+            jev,
+            store,
+            None if args.all else args.limit,
+            lambda line: print(line, file=sys.stderr),
         )
         data = _summary(
             run_id,
@@ -162,6 +178,16 @@ def _run(args: argparse.Namespace) -> tuple[dict[str, Any], str]:
         return data, text
 
     box = gmail.Gmail.open(cfg, address)
+    if args.command == "unsubscribe":
+        known = store.messages(address)
+        matched = (v.message_id for v in verdicts if v.outcome == "act")
+        senders = args.senders or [known[i].from_addr for i in matched if i in known]
+        jev = _jev(cfg)
+        results = unsubscribe.run(box, jev, store, cfg.mailbox(address), senders, args.send)
+        lines = [f"{result:44} {sender}" for sender, result in sorted(results.items())]
+        if not args.send:
+            lines.append("Nothing was sent. Add --send to unsubscribe.")
+        return {"sent": args.send, "result": results}, "\n".join(lines)
     if args.command == "apply":
         done = pipeline.apply(cfg.mailbox(address), box, store, run_id)
         text = f"{_counts(done)}. To reverse: notme undo {run_id}"

@@ -24,6 +24,8 @@ CREATE TABLE IF NOT EXISTS written_to (
   mailbox TEXT, address TEXT, PRIMARY KEY (mailbox, address));
 CREATE TABLE IF NOT EXISTS correction (
   mailbox TEXT, message_id TEXT, mine INTEGER NOT NULL, PRIMARY KEY (mailbox, message_id));
+CREATE TABLE IF NOT EXISTS unsubscribed (
+  mailbox TEXT, sender TEXT, at REAL NOT NULL, PRIMARY KEY (mailbox, sender));
 CREATE TABLE IF NOT EXISTS run (
   id INTEGER PRIMARY KEY AUTOINCREMENT, mailbox TEXT NOT NULL, started REAL NOT NULL,
   applied REAL, undone REAL);
@@ -57,6 +59,8 @@ class Store:
             Path(path).touch(mode=0o600)
         self.db = sqlite3.connect(path)
         self.db.row_factory = sqlite3.Row
+        self.db.execute("PRAGMA journal_mode = WAL")
+        self.db.execute("PRAGMA synchronous = NORMAL")
         self.db.executescript(SCHEMA)
 
     def _write(self, sql: str, *values: object) -> sqlite3.Cursor:
@@ -112,6 +116,15 @@ class Store:
             "SELECT message_id FROM change WHERE mailbox = ? AND state = 'undone'", (mailbox,)
         )
         return {row["message_id"] for row in rows}
+
+    def unsubscribed(self, mailbox: str) -> set[str]:
+        rows = self.db.execute("SELECT sender FROM unsubscribed WHERE mailbox = ?", (mailbox,))
+        return {row["sender"] for row in rows}
+
+    def save_unsubscribed(self, mailbox: str, sender: str) -> None:
+        self._write(
+            "INSERT OR REPLACE INTO unsubscribed VALUES (?, ?, ?)", mailbox, sender, time.time()
+        )
 
     def save_run(self, mailbox: str, verdicts: list[Verdict]) -> int:
         with self.db:

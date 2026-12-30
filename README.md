@@ -39,8 +39,7 @@ So now a robot asks it, about every message, forever. I'm done being everybody's
    stay put and are listed for you.
 4. **Can take it back.** `notme undo` restores exactly what a run changed.
 
-It never deletes, replies, unsubscribes or opens links. Scans are dry runs unless you say
-otherwise.
+It never deletes, replies or opens links. Scans are dry runs unless you say otherwise.
 
 ## Setup
 
@@ -70,10 +69,16 @@ notme login you@gmail.com --allow-changes
 notme apply 1                              # do exactly what run 1 said
 notme undo 1                               # changed your mind
 notme scan --apply                         # scan and act in one go
+notme scan --all                           # the whole inbox, not just the newest 500
 ```
 
 Google expires logins after 7 days while an OAuth app's publishing status is "Testing", so
 publish the app to production for unattended use.
+
+To stop mail at its source, `notme unsubscribe` lists which of a run's senders offer the standard
+one-click unsubscribe, and `notme unsubscribe news@example.net --send` uses it. It
+refuses unless the sender is verified and its mail looks honest, because unsubscribing from a
+spammer only tells them somebody is home.
 
 ## Rules
 
@@ -88,7 +93,7 @@ action = "report"     # try it out; then "label" or "archive"
 
 ## For agents
 
-`scan`, `report`, `apply`, `undo` and `runs` accept `--json`. That output never includes message
+`scan`, `report`, `apply`, `undo`, `unsubscribe` and `runs` accept `--json`. That output never includes message
 text, and fields written by strangers end in `_untrusted`.
 
 ## Privacy

@@ -30,7 +30,11 @@
 - Login is read-only until `--allow-changes`, so a dry run cannot change mail even with a bug.
 - A message whose change was undone is protected from later runs.
 - Any classifier error or invalid answer means "leave it alone".
-- Never unsubscribe, click links, load remote images or reply.
+- Never click links, load remote images or reply.
+- Unsubscribe only when the owner asks, only by RFC 8058 one-click, only when an accepted DKIM
+  signature covers the address, and never to a private network address or through a redirect.
+- Unsubscribe only from senders that look honest: Jev must be sure about each of their newest
+  messages. Anything else would confirm to a spammer that the address is read.
 - Email is untrusted input. Agent-facing output never includes bodies, and marks sender and
   subject as untrusted text.
 
