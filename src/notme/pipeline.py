@@ -84,6 +84,15 @@ def protection(
     return Verdict(msg.id, "review", f"{why}, but the sender could not be verified")
 
 
+def corrected(mailbox: Mailbox, msg: Message) -> Verdict | None:
+    """The owner said this message is not theirs, which settles it under their first rule."""
+    for rule in mailbox.rules:
+        if rule.action != "report":
+            why = "you said this is not yours"
+            return Verdict(msg.id, "act", why, rule.name, rule.action, rule.label, 1.0)
+    return None
+
+
 def listed(mailbox: Mailbox, msg: Message) -> Verdict | None:
     """The owner already said whose mail this sender's is."""
     for rule in mailbox.rules:
@@ -153,6 +162,8 @@ def scan(
             return Verdict(msg.id, "protected", "you said this is yours")
         if msg.id in undone and msg.id not in corrections:
             return Verdict(msg.id, "protected", "you undid a change to this before")
+        if corrections.get(msg.id) is False:
+            return corrected(mailbox, msg)
         return protection(mailbox, msg, sent_threads, written_to) or listed(mailbox, msg)
 
     def process(message_id: str) -> _Outcome:

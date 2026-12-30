@@ -318,3 +318,11 @@ def test_old_login_codes_are_archived_without_jev(world):
     assert outcomes == {"old": "act", "new": "protected", "friend": "protected"}
     assert world.scan()[1]["old"].outcome == "protected"
     assert world.typesafe.asked == []
+
+
+def test_not_mine_correction_is_acted_on(world):
+    world.google.add("m", "a@example.net")
+    run_id, verdicts = world.scan()
+    assert verdicts["m"].outcome == "keep"
+    world.store.correct(ME, "m", False)
+    assert world.scan()[1]["m"].outcome == "act"
