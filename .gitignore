@@ -1,0 +1,48 @@
+# Personal data: this repo is public. Real config, tokens, mail and history live
+# in the XDG config/state dirs, never here. These patterns are a second line of defence.
+/config.toml
+*.local.toml
+.env
+.env.*
+!.env.example
+credentials*.json
+client_secret*.json
+token*.json
+*.token
+*.pem
+*.key
+*.eml
+*.mbox
+*.sqlite
+*.sqlite3
+*.db
+*.db-*
+/data/
+/reports/
+/private/
+*.log
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+/build/
+/dist/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.pyright/
+.coverage
+.coverage.*
+htmlcov/
+
+# Editors, agents and OS
+.idea/
+.vscode/
+*.swp
+*~
+.DS_Store
+.claude/settings.local.json
+CLAUDE.local.md
