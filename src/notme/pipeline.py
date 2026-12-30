@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import time
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -69,8 +68,7 @@ def protection(
         why = "you have written to this sender"
     elif msg.has_code:
         # Never shown to the classifier, but an expired code is no use to anybody.
-        age_days = (time.time() * 1000 - msg.date_ms) / 86_400_000
-        if not mailbox.old_codes_days or age_days < mailbox.old_codes_days:
+        if not mailbox.old_codes_days or msg.age_days() < mailbox.old_codes_days:
             return Verdict(msg.id, "protected", "login or security code")
         why = "expired login code"
         return Verdict(msg.id, "act", why, "old-codes", "archive", "notme/old-codes", 1.0)
@@ -96,20 +94,25 @@ def corrected(mailbox: Mailbox, msg: Message) -> Verdict | None:
 def listed(mailbox: Mailbox, msg: Message) -> Verdict | None:
     """The owner already said whose mail this sender's is."""
     for rule in mailbox.rules:
-        if rule.action != "report" and rule.lists(msg.from_addr):
+        old_enough = msg.age_days() >= rule.older_than_days
+        if rule.action != "report" and old_enough and rule.lists(msg.from_addr):
             why = "you listed this sender"
             return Verdict(msg.id, "act", why, rule.name, rule.action, rule.label, 1.0)
     return None
 
 
 def decide(
-    rules: Iterable[Rule], message_id: str, answers: dict[str, float], direct: bool = True
+    rules: Iterable[Rule],
+    message_id: str,
+    answers: dict[str, float],
+    direct: bool = True,
+    age_days: float = float("inf"),
 ) -> Verdict:
     """The first rule sure enough to act wins, then a review, then a trial rule's note."""
     scored = []
     for rule in rules:
-        if not rule.questions():
-            continue  # matches by sender only
+        if not rule.questions() or age_days < rule.older_than_days:
+            continue  # matches by sender only, or the message is still too new
         own = {key: answers[f"{rule.name}.{key}"] for key in rule.questions()}
         scored.append((rule, rule.score(own), own))
     for outcome in ("act", "review", "noted"):
@@ -199,7 +202,8 @@ def scan(
             store.save_answers(address, message_id, mark, result.answers)
         direct = any(message.same_mailbox(a, address) for a in message.recipients(result.msg))
         verdicts.append(
-            result.verdict or decide(mailbox.rules, message_id, answers[message_id], direct)
+            result.verdict
+            or decide(mailbox.rules, message_id, answers[message_id], direct, result.msg.age_days())
         )
 
     ranked = sorted(

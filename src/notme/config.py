@@ -138,6 +138,7 @@ class Rule:
     all: Mapping[str, Question] = field(default_factory=dict)
     unless: Mapping[str, Question] = field(default_factory=dict)
     senders: frozenset[str] = frozenset()  # always match, without asking the classifier
+    older_than_days: int = 0  # leave newer mail alone
     act_above: float = 0.90
     review_above: float = 0.60
     action: str = "archive"
@@ -225,6 +226,13 @@ def _threshold(raw: Mapping[str, Any], key: str, default: float, where: str) -> 
     return float(value)
 
 
+def _days(raw: Mapping[str, Any], key: str, where: str) -> int:
+    value = raw.get(key, 0)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise NotmeError(f"{where}: {key} must be a whole number of days")
+    return value
+
+
 def _addresses(raw: Mapping[str, Any], key: str, where: str) -> frozenset[str]:
     value = raw.get(key, [])
     if not isinstance(value, list) or not all(isinstance(a, str) and "@" in a for a in value):
@@ -234,7 +242,7 @@ def _addresses(raw: Mapping[str, Any], key: str, where: str) -> frozenset[str]:
 
 def _rule(raw: Any, where: str) -> Rule:
     allowed = {"name", "ask", "any", "all", "unless", "act_above", "review_above"}
-    raw = _check_keys(raw, allowed | {"action", "label", "senders"}, where)
+    raw = _check_keys(raw, allowed | {"action", "label", "senders", "older_than_days"}, where)
     name = _text(raw, "name", where)
     where = f"rule {name!r}"
     groups: dict[str, dict[str, Question]] = {}
@@ -265,6 +273,7 @@ def _rule(raw: Any, where: str) -> Rule:
         name,
         **groups,
         senders=senders,
+        older_than_days=_days(raw, "older_than_days", where),
         act_above=act,
         review_above=review,
         action=action,
@@ -277,13 +286,6 @@ def _mailbox(raw: Any) -> Mailbox:
         raw, {"address", "profile", "protect", "query", "rule", "old_codes_days"}, "mailbox"
     )
     address = _text(raw, "address", "mailbox").lower()
-    old_codes_days = raw.get("old_codes_days", 0)
-    if (
-        isinstance(old_codes_days, bool)
-        or not isinstance(old_codes_days, int)
-        or old_codes_days < 0
-    ):
-        raise NotmeError(f"{address}: old_codes_days must be a whole number of days")
     rules = tuple(_rule(rule, f"{address} rule") for rule in raw.get("rule", []))
     if not rules:
         raise NotmeError(f"{address} has no rules")
@@ -295,7 +297,7 @@ def _mailbox(raw: Any) -> Mailbox:
         protect=_addresses(raw, "protect", address),
         rules=rules,
         query=_text(raw, "query", address, "in:inbox"),
-        old_codes_days=old_codes_days,
+        old_codes_days=_days(raw, "old_codes_days", address),
     )
 
 

@@ -339,3 +339,20 @@ def test_apply_can_be_limited_to_some_rules(world):
     assert "INBOX" in world.google.mail["junk"]["labelIds"]
     assert pipeline.apply(box, world.gmail(), world.store, run_id) == {"changed": 1}
     assert "INBOX" not in world.google.mail["junk"]["labelIds"]
+
+
+def test_rule_can_wait_until_mail_is_old():
+    rule = config.Rule("receipts", any={"ask": Question("Receipt?")}, older_than_days=45)
+    answers = {"receipts.ask": 0.99}
+    assert pipeline.decide((rule,), "m", answers, age_days=44).outcome == "keep"
+    assert pipeline.decide((rule,), "m", answers, age_days=46).outcome == "act"
+
+
+def test_listed_sender_also_waits(world):
+    world.google.add("new", "shop@example.net")
+    world.google.mail["new"]["internalDate"] = str(int(time.time() * 1000))
+    world.google.add("old", "shop@example.net")
+    shop = frozenset({"shop@example.net"})
+    rule = config.Rule("receipts", senders=shop, label="notme/receipts", older_than_days=45)
+    _, verdicts = world.scan(replace(BOX, rules=(rule,)))
+    assert {k: v.outcome for k, v in verdicts.items()} == {"new": "keep", "old": "act"}

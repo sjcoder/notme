@@ -33,6 +33,8 @@ def test_example_config_is_valid():
         lambda c: c["mailbox"][0]["rule"][0].update(act_above=0),
         lambda c: c["mailbox"][0]["rule"][0].pop("any"),
         lambda c: c["mailbox"][0]["rule"][0]["any"].update(x={"ask": "Is it?", "yes": "It is."}),
+        lambda c: c["mailbox"][0]["rule"][0].update(older_than_days=-1),
+        lambda c: c["mailbox"][0].update(old_codes_days="7"),
         lambda c: c["jev"].update(model="jev-latest"),
         lambda c: c["jev"].update(key="secret-in-the-config"),
     ],

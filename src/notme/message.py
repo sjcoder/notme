@@ -6,6 +6,7 @@ import base64
 import binascii
 import html
 import re
+import time
 import unicodedata
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
@@ -30,6 +31,9 @@ class Message:
     verified: bool  # the From address passed DMARC or aligned DKIM at Gmail
     has_code: bool
     labels: tuple[str, ...]
+
+    def age_days(self) -> float:
+        return (time.time() * 1000 - self.date_ms) / 86_400_000
 
 
 def same_mailbox(one: str, other: str) -> bool:

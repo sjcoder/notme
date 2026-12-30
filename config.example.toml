@@ -38,6 +38,12 @@ direct_only = true                      # when you were only copied in, ask me i
 # name = "marketing"
 # senders = ["deals@example.net"]
 
+# Any rule can wait until mail is old enough.
+# [[mailbox.rule]]
+# name = "receipts"
+# ask = "Is `email` a receipt or confirmation for a purchase or payment already made?"
+# older_than_days = 45
+
 # A rule can also be a single question. "report" tries it out without touching any mail.
 [[mailbox.rule]]
 name = "scam"
