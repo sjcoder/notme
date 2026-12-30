@@ -62,3 +62,16 @@ def test_private_files_are_owner_only(tmp_path):
     path = tmp_path / "deep" / "file"
     config.write_private(path, "x")
     assert path.stat().st_mode & 0o777 == 0o600
+
+
+def test_a_rule_needs_senders_or_a_question():
+    def without_questions(raw, **extra):
+        raw["mailbox"][0]["rule"][0].pop("any")
+        raw["mailbox"][0]["rule"][0].update(extra)
+
+    senders = ["a@example.net"]
+    config.parse(changed(lambda c: without_questions(c, senders=senders)))
+    with pytest.raises(NotmeError):
+        config.parse(
+            changed(lambda c: without_questions(c, senders=senders, unless={"x": "Is it?"}))
+        )

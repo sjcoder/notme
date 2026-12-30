@@ -295,3 +295,13 @@ def test_interrupted_apply_can_be_finished_or_undone(world):
     assert pipeline.apply(BOX, world.gmail(), world.store, run_id) == {"changed": 1}
     assert pipeline.undo(world.gmail(), world.store, run_id) == {"restored": 1}
     assert set(world.google.mail["junk"]["labelIds"]) == {"INBOX", "UNREAD"}
+
+
+def test_rule_with_only_senders(world):
+    world.google.add("ad", "deals@example.net", "ad")
+    world.google.add("other", "news@example.net", "other")
+    ads = config.Rule("ads", senders=frozenset({"deals@example.net"}), label="notme/ads")
+    _, verdicts = world.scan(replace(BOX, rules=(RULE, ads)))
+    assert (verdicts["ad"].outcome, verdicts["ad"].label) == ("act", "notme/ads")
+    assert verdicts["other"].outcome == "keep"
+    assert pipeline.decide((ads,), "m", {}).outcome == "keep"

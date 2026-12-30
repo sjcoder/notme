@@ -91,6 +91,8 @@ def decide(
     """The first rule sure enough to act wins, then a review, then a trial rule's note."""
     scored = []
     for rule in rules:
+        if not rule.questions():
+            continue  # matches by sender only
         own = {key: answers[f"{rule.name}.{key}"] for key in rule.questions()}
         scored.append((rule, rule.score(own), own))
     for outcome in ("act", "review", "noted"):
@@ -103,6 +105,8 @@ def decide(
                     message_id, outcome, _explain(own), rule.name, rule.action, rule.label,
                     score, answers,
                 )  # fmt: skip
+    if not scored:
+        return Verdict(message_id, "keep", "no rule matched")
     # Trial rules explain a kept message only when there is nothing else.
     real = [item for item in scored if item[0].action != "report"] or scored
     rule, score, own = max(real, key=lambda item: item[1])

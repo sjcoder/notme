@@ -249,8 +249,9 @@ def _rule(raw: Any, where: str) -> Rule:
     names = [key for group in groups.values() for key in group]
     if len(names) != len(set(names)):
         raise NotmeError(f"{where}: question names must be unique")
-    if not groups["any"] and not groups["all"]:
-        raise NotmeError(f"{where} needs a question in ask, any or all")
+    senders = _addresses(raw, "senders", where)
+    if not groups["any"] and not groups["all"] and (groups["unless"] or not senders):
+        raise NotmeError(f"{where} needs senders, or a question in ask, any or all")
     act = _threshold(raw, "act_above", 0.90, where)
     review = _threshold(raw, "review_above", 0.60, where)
     if review > act:
@@ -262,7 +263,7 @@ def _rule(raw: Any, where: str) -> Rule:
     return Rule(
         name,
         **groups,
-        senders=_addresses(raw, "senders", where),
+        senders=senders,
         act_above=act,
         review_above=review,
         action=action,
