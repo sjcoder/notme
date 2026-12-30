@@ -48,6 +48,11 @@ def same_mailbox(one: str, other: str) -> bool:
     return canonical(one) == canonical(other)
 
 
+def is_bounce(message: Message) -> bool:
+    """A delivery failure lands in the owner's own conversation, but nobody wrote it."""
+    return message.from_addr.partition("@")[0] in ("mailer-daemon", "postmaster")
+
+
 def recipients(message: Message) -> list[str]:
     return [address.lower() for _, address in getaddresses([message.to]) if "@" in address]
 
@@ -269,10 +274,19 @@ def parse(raw: Mapping[str, Any]) -> tuple[Message, str]:
     return message, text
 
 
+def _age_in_words(days: float) -> str:
+    """Broad on purpose: the classifier is poor with dates, and its answers are kept."""
+    for limit, words in ((90, "recently"), (365, "some months ago"), (3 * 365, "1 to 3 years ago")):
+        if days < limit:
+            return words
+    return "3 to 6 years ago" if days < 6 * 365 else "many years ago"
+
+
 def for_classifier(message: Message, text: str) -> dict[str, str]:
     return {
         "from": f"{message.from_name} <{message.from_addr}>",
         "to": message.to,
         "subject": message.subject,
+        "received": _age_in_words(message.age_days()),
         "body": text,
     }

@@ -43,6 +43,12 @@ def _parser() -> argparse.ArgumentParser:
     apply = commands.add_parser("apply", help="label and archive what a dry run found")
     apply.add_argument("--rule", action="append", default=[], help="only this rule (repeatable)")
     undo = commands.add_parser("undo", help="reverse the changes a run made")
+    bin_ = commands.add_parser(
+        "trash", help="move archived junk to the Trash; only counts it unless --go"
+    )
+    bin_.add_argument("--mailbox")
+    bin_.add_argument("--rule", action="append", required=True, help="which rule's mail")
+    bin_.add_argument("--go", action="store_true", help="really move it")
     leave = commands.add_parser(
         "unsubscribe", help="one-click unsubscribe; only shows what is possible unless --send"
     )
@@ -55,7 +61,7 @@ def _parser() -> argparse.ArgumentParser:
         command.add_argument("--run", type=int, help="run ID (default: the latest)")
     for command in (apply, undo):
         command.add_argument("run", type=int, help="run ID")
-    for command in (scan, show, apply, undo, leave, runs):
+    for command in (scan, show, apply, undo, bin_, leave, runs):
         command.add_argument("--json", action="store_true")
     return parser
 
@@ -152,6 +158,17 @@ def _run(args: argparse.Namespace) -> tuple[dict[str, Any], str]:
         else:
             text += "\nNothing was changed. See: notme report"
         return data, text
+
+    if args.command == "trash":
+        mailbox = cfg.mailbox(args.mailbox)
+        box = gmail.Gmail.open(cfg, mailbox.address)
+        moved, counts = pipeline.trash(mailbox, box, store, args.rule, args.go)
+        text = _counts(counts)
+        if moved:
+            text += f"\nMoved to Trash. Within 30 days, to reverse: notme undo {moved}"
+        elif counts:
+            text += "\nNothing was moved. Add --go to move it to the Trash."
+        return {"run": moved, "result": dict(counts)}, text
 
     run = store.run(args.run)
     run_id, address = run["id"], run["mailbox"]

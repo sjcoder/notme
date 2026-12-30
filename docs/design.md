@@ -22,8 +22,9 @@
 ## Safety rules
 
 - Dry run is the default. Changing a mailbox needs an explicit flag.
-- Never delete permanently. The first version only labels and archives.
-- Moving old, already-labelled mail to Trash after N days comes later, off by default.
+- Never delete permanently. Rules only label and archive.
+- `trash` is a separate, explicit step for chosen rules. It skips mail the owner starred, moved
+  back or claimed, and mail from people they know. `undo` works until Gmail empties the Trash.
 - `undo` restores exactly the labels a run changed.
 - A known address counts only if the message passes DMARC or aligned DKIM, because the From
   header can be forged. If it fails, the message goes to review and is never acted on.

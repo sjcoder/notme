@@ -33,6 +33,12 @@ yes = "It greets or names its recipient as somebody else, such as 'Dear Pat' or 
 no = "It uses one of the owner's names, or a username, or no recipient name at all."
 direct_only = true                      # when you were only copied in, ask me instead of acting
 
+# An `unless` question alone matches mail that nobody needs. Useful on old mail.
+# [[mailbox.rule]]
+# name = "worthless"
+# older_than_days = 90
+# unless = { look_up = "Would `owner` have a real reason to look up `email` again today?" }
+
 # A rule can be just a list of senders.
 # [[mailbox.rule]]
 # name = "marketing"

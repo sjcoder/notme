@@ -139,6 +139,7 @@ class Rule:
     unless: Mapping[str, Question] = field(default_factory=dict)
     senders: frozenset[str] = frozenset()  # always match, without asking the classifier
     older_than_days: int = 0  # leave newer mail alone
+    whole_thread: bool = False  # a match also settles the rest of its conversation
     act_above: float = 0.90
     review_above: float = 0.60
     action: str = "archive"
@@ -242,7 +243,9 @@ def _addresses(raw: Mapping[str, Any], key: str, where: str) -> frozenset[str]:
 
 def _rule(raw: Any, where: str) -> Rule:
     allowed = {"name", "ask", "any", "all", "unless", "act_above", "review_above"}
-    raw = _check_keys(raw, allowed | {"action", "label", "senders", "older_than_days"}, where)
+    raw = _check_keys(
+        raw, allowed | {"action", "label", "senders", "older_than_days", "whole_thread"}, where
+    )
     name = _text(raw, "name", where)
     where = f"rule {name!r}"
     groups: dict[str, dict[str, Question]] = {}
@@ -259,12 +262,15 @@ def _rule(raw: Any, where: str) -> Rule:
     if len(names) != len(set(names)):
         raise NotmeError(f"{where}: question names must be unique")
     senders = _addresses(raw, "senders", where)
-    if not groups["any"] and not groups["all"] and (groups["unless"] or not senders):
-        raise NotmeError(f"{where} needs senders, or a question in ask, any or all")
+    if not names and not senders:
+        raise NotmeError(f"{where} needs senders or a question")
     act = _threshold(raw, "act_above", 0.90, where)
     review = _threshold(raw, "review_above", 0.60, where)
     if review > act:
         raise NotmeError(f"{where}: review_above must not be higher than act_above")
+    whole_thread = raw.get("whole_thread", False)
+    if not isinstance(whole_thread, bool):
+        raise NotmeError(f"{where}: whole_thread must be true or false")
     action = raw.get("action", "archive")
     if action not in ACTIONS:
         raise NotmeError(f"{where}: action must be one of {', '.join(ACTIONS)}")
@@ -274,6 +280,7 @@ def _rule(raw: Any, where: str) -> Rule:
         **groups,
         senders=senders,
         older_than_days=_days(raw, "older_than_days", where),
+        whole_thread=whole_thread,
         act_above=act,
         review_above=review,
         action=action,

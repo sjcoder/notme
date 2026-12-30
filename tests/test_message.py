@@ -108,3 +108,8 @@ def test_plain_text_padding_does_not_use_up_the_excerpt():
 def test_same_mailbox_ignores_gmail_dots_and_tags():
     assert message.same_mailbox("A.Lex+shop@gmail.com", "alex@googlemail.com")
     assert not message.same_mailbox("a.lex@example.com", "alex@example.com")
+
+
+def test_classifier_is_told_the_age_only_roughly():
+    msg, text = message.parse(raw([("From", "a@example.com")]))
+    assert message.for_classifier(msg, text)["received"] == "many years ago"

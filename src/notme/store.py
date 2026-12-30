@@ -167,6 +167,17 @@ class Store:
             raise NotmeError("no such run")
         return row
 
+    def archived(self, mailbox: str) -> dict[str, str]:
+        """Every message a run took out of the inbox and did not put back, with its rule."""
+        rows = self.db.execute(
+            "SELECT c.message_id, v.rule FROM change c JOIN verdict v"
+            " ON v.run_id = c.run_id AND v.message_id = c.message_id"
+            " WHERE c.mailbox = ? AND c.state = 'done' AND c.removed LIKE '%INBOX%'"
+            " ORDER BY c.run_id",
+            (mailbox,),
+        )
+        return {row["message_id"]: row["rule"] for row in rows}
+
     def runs(self) -> list[sqlite3.Row]:
         return self.db.execute(
             "SELECT run.*, (SELECT count(*) FROM verdict WHERE run_id = run.id) AS messages,"

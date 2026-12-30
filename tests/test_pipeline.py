@@ -53,6 +53,12 @@ class FakeGmail:
             },
         }
 
+    @staticmethod
+    def matches(query, label, labels):
+        if query.startswith("-in:inbox"):
+            return "INBOX" not in labels and "TRASH" not in labels
+        return (label or ("TRASH" if query == "in:trash" else "INBOX")) in labels
+
     def __call__(self, request):
         path = request.url.path.removeprefix("/gmail/v1/users/me/")
         if path == "/token":
@@ -71,7 +77,7 @@ class FakeGmail:
                 found = [
                     {"id": m["id"], "threadId": m["threadId"]}
                     for m in self.mail.values()
-                    if (label or ("TRASH" if query == "in:trash" else "INBOX")) in m["labelIds"]
+                    if self.matches(query, label, m["labelIds"])
                     and not ("-is:starred" in query and "STARRED" in m["labelIds"])
                 ]
             return httpx.Response(200, json={"messages": found})
@@ -356,3 +362,53 @@ def test_listed_sender_also_waits(world):
     rule = config.Rule("receipts", senders=shop, label="notme/receipts", older_than_days=45)
     _, verdicts = world.scan(replace(BOX, rules=(rule,)))
     assert {k: v.outcome for k, v in verdicts.items()} == {"new": "keep", "old": "act"}
+
+
+def test_one_match_settles_the_whole_conversation(world):
+    world.google.add("first", "loans@example.net", "first", thread="t")
+    world.google.add("second", "loans@example.net", "second", thread="t")
+    world.google.add("other", "loans@example.net", "other")
+    world.typesafe.person = {"first": 0.99}
+    rule = replace(RULE, whole_thread=True)
+    box = replace(BOX, rules=(rule,))
+    run_id, verdicts = world.scan(box)
+    assert {k: v.outcome for k, v in verdicts.items()} == {
+        "first": "act",
+        "second": "act",
+        "other": "keep",
+    }
+    pipeline.apply(box, world.gmail(), world.store, run_id)
+    world.google.add("third", "loans@example.net", "third", thread="t")
+    assert world.scan(box)[1]["third"].outcome == "act"
+
+
+def test_bounces_are_not_protected_by_the_owners_own_conversation(world):
+    world.google.add("bounce", "mailer-daemon@example.net", "bounce", thread="t")
+    world.google.sent_threads = ["t"]
+    assert world.scan()[1]["bounce"].outcome == "keep"
+
+
+def test_trash_only_takes_archived_junk_and_can_be_undone(world):
+    for id in ("junk", "moved-back", "starred", "claimed"):
+        world.google.add(id, f"{id}@example.net", id)
+    world.typesafe.person = dict.fromkeys(world.google.mail, 0.99)
+    run_id, _ = world.scan()
+    pipeline.apply(BOX, world.gmail(), world.store, run_id)
+    world.google.mail["moved-back"]["labelIds"].append("INBOX")
+    world.google.mail["starred"]["labelIds"].append("STARRED")
+    world.store.correct(ME, "claimed", True)
+    before = {k: set(m["labelIds"]) for k, m in world.google.mail.items()}
+
+    assert pipeline.trash(BOX, world.gmail(), world.store, ["scam"], True) == (None, {})
+    assert pipeline.trash(BOX, world.gmail(), world.store, ["not-me"], False) == (
+        None,
+        {"not-me": 1},
+    )
+    assert {k: set(m["labelIds"]) for k, m in world.google.mail.items()} == before
+
+    trash_run, counts = pipeline.trash(BOX, world.gmail(), world.store, ["not-me"], True)
+    assert counts == {"not-me": 1}
+    in_trash = [k for k, m in world.google.mail.items() if "TRASH" in m["labelIds"]]
+    assert in_trash == ["junk"]
+    assert pipeline.undo(world.gmail(), world.store, trash_run) == {"restored": 1}
+    assert {k: set(m["labelIds"]) for k, m in world.google.mail.items()} == before

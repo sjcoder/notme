@@ -67,13 +67,11 @@ def test_private_files_are_owner_only(tmp_path):
 
 
 def test_a_rule_needs_senders_or_a_question():
-    def without_questions(raw, **extra):
-        raw["mailbox"][0]["rule"][0].pop("any")
-        raw["mailbox"][0]["rule"][0].update(extra)
+    def with_only(**rule):
+        base = {"name": "r"}
+        return changed(lambda c: c["mailbox"][0].update(rule=[base | rule]))
 
-    senders = ["a@example.net"]
-    config.parse(changed(lambda c: without_questions(c, senders=senders)))
+    config.parse(with_only(senders=["a@example.net"]))
+    config.parse(with_only(unless={"x": "Is it?"}))
     with pytest.raises(NotmeError):
-        config.parse(
-            changed(lambda c: without_questions(c, senders=senders, unless={"x": "Is it?"}))
-        )
+        config.parse(with_only())

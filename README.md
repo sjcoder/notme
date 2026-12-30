@@ -81,6 +81,10 @@ one-click unsubscribe, and `notme unsubscribe news@example.net --send` uses it. 
 refuses unless the sender is verified and its mail looks honest, because unsubscribing from a
 spammer only tells them somebody is home.
 
+Archived junk still turns up in searches. `notme trash --rule scam` counts what a rule has
+archived, and adding `--go` moves it to the Trash. Gmail empties that after 30 days; until then
+`notme undo` can bring it back.
+
 ## Rules
 
 Rules live in [your config](config.example.toml), in plain English:

@@ -55,7 +55,7 @@ def protection(
     """Why this message must be left alone, decided without any outside service."""
     if "STARRED" in msg.labels:
         return Verdict(msg.id, "protected", "starred")
-    if msg.thread_id in sent_threads:
+    if msg.thread_id in sent_threads and not message.is_bounce(msg):
         return Verdict(msg.id, "protected", "you wrote in this conversation")
     others = [a for a in message.recipients(msg) if not message.same_mailbox(a, mailbox.address)]
     if any(a in written_to or mailbox.protects(a) for a in others):
@@ -206,6 +206,7 @@ def scan(
             or decide(mailbox.rules, message_id, answers[message_id], direct, result.msg.age_days())
         )
 
+    _settle_threads(mailbox, store, verdicts, known)
     ranked = sorted(
         verdicts,
         key=lambda v: (
@@ -215,6 +216,25 @@ def scan(
         ),
     )
     return store.save_run(address, ranked), total
+
+
+def _settle_threads(
+    mailbox: Mailbox, store: Store, verdicts: list[Verdict], known: dict[str, Message]
+) -> None:
+    """Let one match settle its whole conversation, unless part of it is protected."""
+    rules = {rule.name: rule for rule in mailbox.rules if rule.whole_thread}
+    matched = {i: name for i, name in store.archived(mailbox.address).items() if name in rules}
+    matched |= {v.message_id: v.rule for v in verdicts if v.outcome == "act" and v.rule in rules}
+    threads = {known[i].thread_id: rules[name] for i, name in matched.items() if i in known}
+    for verdict in verdicts:
+        if verdict.outcome == "protected" and verdict.message_id in known:
+            threads.pop(known[verdict.message_id].thread_id, None)
+    for verdict in verdicts:
+        msg = known.get(verdict.message_id)
+        rule = threads.get(msg.thread_id) if msg else None
+        if rule and verdict.outcome in ("keep", "review", "noted") and verdict.answers:
+            verdict.outcome, verdict.reason = "act", "the rest of this conversation is not yours"
+            verdict.rule, verdict.action, verdict.label = rule.name, rule.action, rule.label
 
 
 def _correspondents(gmail: Gmail, store: Store, address: str) -> tuple[set[str], set[str]]:
@@ -268,7 +288,7 @@ def apply(
             msg.id not in available
             or corrections.get(msg.id) is True
             or mailbox.protects(msg.from_addr)
-            or msg.thread_id in sent_threads
+            or (msg.thread_id in sent_threads and not message.is_bounce(msg))
         ):
             counts["skipped"] += 1
         else:
@@ -303,7 +323,7 @@ def undo(gmail: Gmail, store: Store, run_id: int) -> Counter[str]:
     for change in store.changes(run_id):
         if change["state"] == "undone":
             continue
-        if change["message_id"] in trash:
+        if change["message_id"] in trash and "TRASH" not in json.loads(change["added"]):
             counts["skipped (now in Trash)"] += 1
             continue
         key = change["mailbox"], change["added"], change["removed"]
@@ -322,3 +342,43 @@ def undo(gmail: Gmail, store: Store, run_id: int) -> Counter[str]:
     if not counts["failed"]:
         store.mark_undone(run_id)
     return counts
+
+
+def trash(
+    mailbox: Mailbox, gmail: Gmail, store: Store, rules: Collection[str], send: bool
+) -> tuple[int | None, Counter[str]]:
+    """Move mail these rules archived to the Trash, which Gmail empties after 30 days.
+
+    Returns the run that can undo it, and how many messages each rule accounts for.
+    """
+    if send and not gmail.can_modify:
+        raise NotmeError(
+            f"this login is read-only; run: notme login {mailbox.address} --allow-changes"
+        )
+    known, corrections = store.messages(mailbox.address), store.corrections(mailbox.address)
+    sent_threads, written_to = _correspondents(gmail, store, mailbox.address)
+    # Only what is still archived: not moved back, starred or thrown away since.
+    archived = gmail.ids("-in:inbox -is:starred")
+    chosen: list[Verdict] = []
+    for message_id, rule in store.archived(mailbox.address).items():
+        msg = known.get(message_id)
+        if (
+            rule in rules
+            and message_id in archived
+            and msg is not None
+            and corrections.get(message_id) is not True
+            and not mailbox.protects(msg.from_addr)
+            and msg.from_addr not in written_to
+            and (msg.thread_id not in sent_threads or message.is_bounce(msg))
+        ):
+            chosen.append(Verdict(message_id, "act", "moved to Trash", rule, "trash", "TRASH"))
+    counts = Counter(verdict.rule for verdict in chosen)
+    if not send or not chosen:
+        return None, counts
+    run_id = store.save_run(mailbox.address, chosen)
+    for batch in batched((v.message_id for v in chosen), BATCH):
+        store.save_changes(run_id, mailbox.address, batch, ["TRASH"], [])
+        gmail.modify(list(batch), ["TRASH"], [])
+        store.set_changes(run_id, batch, "done")
+    store.mark_applied(run_id)
+    return run_id, counts
